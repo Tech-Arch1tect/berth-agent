@@ -21,6 +21,8 @@ import (
 	"go.uber.org/zap"
 )
 
+var ErrStackRootPath = errors.New("the stack directory itself cannot be the target")
+
 type Service struct {
 	stackLocation string
 	maxDownload   int64
@@ -92,6 +94,28 @@ func (s *Service) validateStackPath(stackName, relativePath string) (string, err
 	}
 
 	return resolvedPath, nil
+}
+
+func (s *Service) validateStackSubpath(stackName, relativePath, action string) (string, error) {
+	fullPath, err := s.validateStackPath(stackName, relativePath)
+	if err != nil {
+		return "", err
+	}
+	root, err := s.validateStackPath(stackName, "")
+	if err != nil {
+		return "", err
+	}
+	if fullPath == root {
+		return "", fmt.Errorf("%w of %s", ErrStackRootPath, action)
+	}
+	return fullPath, nil
+}
+
+func (s *Service) validateRecursiveTarget(stackName, relativePath string, recursive bool, action string) (string, error) {
+	if recursive {
+		return s.validateStackSubpath(stackName, relativePath, action)
+	}
+	return s.validateStackPath(stackName, relativePath)
 }
 
 func (s *Service) resolveAndValidatePath(targetPath, boundary string) (string, error) {
@@ -624,7 +648,7 @@ func (s *Service) GetDirectoryStats(stackName string, req DirectoryStatsRequest)
 }
 
 func (s *Service) Delete(stackName string, req DeleteRequest) error {
-	fullPath, err := s.validateStackPath(stackName, req.Path)
+	fullPath, err := s.validateStackSubpath(stackName, req.Path, "a delete")
 	if err != nil {
 		return err
 	}
@@ -688,12 +712,12 @@ func (s *Service) Delete(stackName string, req DeleteRequest) error {
 }
 
 func (s *Service) Rename(stackName string, req RenameRequest) error {
-	oldFullPath, err := s.validateStackPath(stackName, req.OldPath)
+	oldFullPath, err := s.validateStackSubpath(stackName, req.OldPath, "a rename")
 	if err != nil {
 		return fmt.Errorf("invalid source path: %w", err)
 	}
 
-	newFullPath, err := s.validateStackPath(stackName, req.NewPath)
+	newFullPath, err := s.validateStackSubpath(stackName, req.NewPath, "a rename")
 	if err != nil {
 		return fmt.Errorf("invalid destination path: %w", err)
 	}
@@ -756,12 +780,12 @@ func (s *Service) Rename(stackName string, req RenameRequest) error {
 }
 
 func (s *Service) Copy(stackName string, req CopyRequest) error {
-	sourceFullPath, err := s.validateStackPath(stackName, req.SourcePath)
+	sourceFullPath, err := s.validateStackSubpath(stackName, req.SourcePath, "a copy")
 	if err != nil {
 		return fmt.Errorf("invalid source path: %w", err)
 	}
 
-	targetFullPath, err := s.validateStackPath(stackName, req.TargetPath)
+	targetFullPath, err := s.validateStackSubpath(stackName, req.TargetPath, "a copy")
 	if err != nil {
 		return fmt.Errorf("invalid target path: %w", err)
 	}
@@ -1053,7 +1077,7 @@ func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size 
 	return nil
 }
 func (s *Service) Chmod(stackName string, req ChmodRequest) error {
-	fullPath, err := s.validateStackPath(stackName, req.Path)
+	fullPath, err := s.validateRecursiveTarget(stackName, req.Path, req.Recursive, "a recursive chmod")
 	if err != nil {
 		return err
 	}
@@ -1153,7 +1177,7 @@ func (s *Service) chmodRecursive(path string, mode os.FileMode) error {
 }
 
 func (s *Service) Chown(stackName string, req ChownRequest) error {
-	fullPath, err := s.validateStackPath(stackName, req.Path)
+	fullPath, err := s.validateRecursiveTarget(stackName, req.Path, req.Recursive, "a recursive chown")
 	if err != nil {
 		return err
 	}
