@@ -1,6 +1,7 @@
 package composeeditor
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/labstack/echo/v4"
@@ -26,9 +27,7 @@ func (h *Handler) GetComposeConfig(c echo.Context) error {
 
 	config, err := h.service.GetComposeConfig(c.Request().Context(), stackName)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{
-			"error": err.Error(),
-		})
+		return composeError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, config)
@@ -52,9 +51,7 @@ func (h *Handler) UpdateCompose(c echo.Context) error {
 	if req.Preview {
 		originalYaml, modifiedYaml, err := h.service.PreviewCompose(c.Request().Context(), stackName, req.Changes)
 		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{
-				"error": err.Error(),
-			})
+			return composeError(c, err)
 		}
 		return c.JSON(http.StatusOK, UpdateComposeResponse{
 			Success:      true,
@@ -64,13 +61,19 @@ func (h *Handler) UpdateCompose(c echo.Context) error {
 	}
 
 	if err := h.service.UpdateCompose(c.Request().Context(), stackName, req.Changes); err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{
-			"error": err.Error(),
-		})
+		return composeError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, UpdateComposeResponse{
 		Success: true,
 		Message: "Compose file updated successfully",
 	})
+}
+
+func composeError(c echo.Context, err error) error {
+	status := http.StatusInternalServerError
+	if errors.Is(err, ErrStackNotFound) {
+		status = http.StatusNotFound
+	}
+	return c.JSON(status, map[string]string{"error": err.Error()})
 }

@@ -3,6 +3,7 @@ package composeeditor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"github.com/tech-arch1tect/berth-agent/config"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
@@ -14,6 +15,8 @@ import (
 	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
 )
+
+var ErrStackNotFound = errors.New("stack not found")
 
 type Service struct {
 	stackLocation string
@@ -31,7 +34,7 @@ func (s *Service) GetComposeConfig(ctx context.Context, stackName string) (*RawC
 	stackPath := filepath.Join(s.stackLocation, stackName)
 
 	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
-		return nil, fmt.Errorf("stack not found: %s", stackName)
+		return nil, fmt.Errorf("%w: %s", ErrStackNotFound, stackName)
 	}
 
 	composeFile, err := s.findComposeFile(stackPath)
@@ -99,7 +102,7 @@ func (s *Service) UpdateCompose(ctx context.Context, stackName string, changes C
 	stackPath := filepath.Join(s.stackLocation, stackName)
 
 	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
-		return fmt.Errorf("stack not found: %s", stackName)
+		return fmt.Errorf("%w: %s", ErrStackNotFound, stackName)
 	}
 
 	composeFile, err := s.findComposeFile(stackPath)
@@ -151,7 +154,7 @@ func (s *Service) PreviewCompose(ctx context.Context, stackName string, changes 
 	stackPath := filepath.Join(s.stackLocation, stackName)
 
 	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
-		return "", "", fmt.Errorf("stack not found: %s", stackName)
+		return "", "", fmt.Errorf("%w: %s", ErrStackNotFound, stackName)
 	}
 
 	composeFile, err := s.findComposeFile(stackPath)
