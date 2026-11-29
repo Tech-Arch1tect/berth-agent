@@ -18,6 +18,7 @@ import (
 
 var ErrComponentNotFound = errors.New("the backup has no such component with a snapshot")
 var ErrPathNotFound = errors.New("the backup does not contain that path")
+var ErrNotADirectory = errors.New("that path in the backup is a file, not a directory")
 var errNoPassword = errors.New("no backup password was provided for this operation; backups must be enabled and given an encryption password in this server's settings in berth")
 var errBackupRepositoryMissing = errors.New("no backup repository exists for this stack")
 var errBackupPasswordRejected = errors.New("the backup password configured for this server in berth does not open this stack's repository")
@@ -113,10 +114,31 @@ func (s *Service) ListBackupFiles(ctx context.Context, stackName, backupID, comp
 		return nil, resticReadError("listing files", result)
 	}
 
+	entries, err := directoryListing(result.output, fullPath)
+	if err != nil {
+		return nil, err
+	}
 	return &FileListing{
 		Path:    strings.TrimPrefix(fullPath, componentSourceMountPath(*component)) + "/",
-		Entries: parseResticLs(result.output, fullPath),
+		Entries: entries,
 	}, nil
+}
+
+func directoryListing(output, fullPath string) ([]FileEntry, error) {
+	for _, node := range parseResticLsNodes(output) {
+		if node.Path != fullPath {
+			continue
+		}
+		if node.Type != "dir" {
+			return nil, ErrNotADirectory
+		}
+		entries := parseResticLs(output, fullPath)
+		if entries == nil {
+			entries = []FileEntry{}
+		}
+		return entries, nil
+	}
+	return nil, ErrPathNotFound
 }
 
 func (s *Service) statFileComponent(ctx context.Context, stackName string, run *Run, component *Component, password string, s3Repo *S3Repository) (*FileEntry, error) {

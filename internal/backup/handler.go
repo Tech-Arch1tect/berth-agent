@@ -259,6 +259,8 @@ func (h *Handler) sendBrowseError(c echo.Context, err error) error {
 		return common.SendNotFound(c, "backup not found")
 	case errors.Is(err, ErrComponentNotFound), errors.Is(err, ErrPathNotFound):
 		return common.SendNotFound(c, err.Error())
+	case errors.Is(err, ErrNotADirectory):
+		return common.SendBadRequest(c, err.Error())
 	case errors.Is(err, ErrRepositoryBusy):
 		return common.SendConflict(c, err.Error())
 	case errors.Is(err, errBackupRepositoryMissing), errors.Is(err, errBackupPasswordRejected):
