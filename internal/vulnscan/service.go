@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
 	"os"
@@ -17,6 +18,8 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
+
+var ErrScannerUnavailable = errors.New("vulnerability scanning is not available: grype not installed or grype-scanner unreachable")
 
 type Service struct {
 	stackLocation   string
@@ -116,7 +119,7 @@ func (s *Service) IsAvailable() bool {
 
 func (s *Service) StartScan(ctx context.Context, stackName string, serviceFilter []string) (*Scan, error) {
 	if !s.IsAvailable() {
-		return nil, fmt.Errorf("vulnerability scanning is not available: grype not installed or grype-scanner unreachable")
+		return nil, ErrScannerUnavailable
 	}
 
 	stackPath := filepath.Join(s.stackLocation, stackName)

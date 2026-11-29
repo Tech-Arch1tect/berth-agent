@@ -1,7 +1,9 @@
 package vulnscan
 
 import (
+	"errors"
 	"github.com/tech-arch1tect/berth-agent/internal/common"
+	"net/http"
 	"github.com/tech-arch1tect/berth-agent/internal/validation"
 	"regexp"
 	"strings"
@@ -38,6 +40,9 @@ func (h *Handler) StartScan(c echo.Context) error {
 	}
 
 	scan, err := h.service.StartScan(c.Request().Context(), stackName, serviceFilter)
+	if errors.Is(err, ErrScannerUnavailable) {
+		return common.SendError(c, http.StatusServiceUnavailable, err.Error())
+	}
 	if err != nil {
 		return common.SendBadRequest(c, err.Error())
 	}
