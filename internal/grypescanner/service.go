@@ -64,7 +64,7 @@ func (s *Service) ScanImage(ctx context.Context, imageName string) (*ScanRespons
 		zap.String("image", imageName),
 	)
 
-	cmd := exec.CommandContext(scanCtx, s.grypePath, imageName, "-o", "json", "--quiet")
+	cmd := exec.CommandContext(scanCtx, s.grypePath, "--from", "docker", "--from", "registry", "-o", "json", "--", imageName)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
