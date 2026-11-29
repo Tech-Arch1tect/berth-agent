@@ -1,34 +1,59 @@
 package archive
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-func ValidateExtractPath(destPath, fileName string) (string, error) {
-	path := filepath.Join(destPath, fileName)
+var ErrOutsideStack = errors.New("path must be within the stack directory")
 
-	cleanDestPath := filepath.Clean(destPath)
-	cleanFilePath := filepath.Clean(path)
-
-	if strings.Contains(fileName, "..") || !strings.HasPrefix(cleanFilePath, cleanDestPath) {
-		if cleanFilePath != cleanDestPath && !strings.HasPrefix(cleanFilePath, cleanDestPath+string(os.PathSeparator)) {
-			return "", fmt.Errorf("path outside destination directory: %s", fileName)
-		}
-	}
-
-	return path, nil
+func within(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
 }
 
-func EnsureWithinStackPath(path, stackPath string) error {
-	cleanPath := filepath.Clean(path)
-	cleanStackPath := filepath.Clean(stackPath)
-
-	if !strings.HasPrefix(cleanPath, cleanStackPath) {
-		return fmt.Errorf("path must be within stack directory")
+func resolveExisting(path string) (string, error) {
+	rest := ""
+	current := path
+	for {
+		resolved, err := filepath.EvalSymlinks(current)
+		if err == nil {
+			return filepath.Join(resolved, rest), nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", err
+		}
+		rest = filepath.Join(filepath.Base(current), rest)
+		current = parent
 	}
+}
 
-	return nil
+func containedPath(root, relative string) (string, error) {
+	full := filepath.Join(root, relative)
+	if !within(root, full) {
+		return "", fmt.Errorf("%w: %s", ErrOutsideStack, relative)
+	}
+	resolved, err := resolveExisting(full)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve %s: %w", relative, err)
+	}
+	if !within(root, resolved) {
+		return "", fmt.Errorf("%w: %s", ErrOutsideStack, relative)
+	}
+	return resolved, nil
+}
+
+func StackPath(stackPath, relative string) (string, error) {
+	root, err := filepath.EvalSymlinks(stackPath)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve stack directory: %w", err)
+	}
+	return containedPath(root, relative)
 }

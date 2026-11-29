@@ -39,7 +39,7 @@ func (h *TarHandler) Create(ctx context.Context, basePath string, opts CreateOpt
 	fileCount := 0
 
 	for _, includePath := range opts.IncludePaths {
-		fullPath := filepath.Join(basePath, includePath)
+		fullPath := includePath
 
 		err := filepath.Walk(fullPath, func(path string, info os.FileInfo, err error) error {
 			select {
@@ -50,6 +50,10 @@ func (h *TarHandler) Create(ctx context.Context, basePath string, opts CreateOpt
 
 			if err != nil {
 				writer.WriteError(fmt.Sprintf("Error accessing %s: %v", path, err))
+				return nil
+			}
+			if !info.IsDir() && !info.Mode().IsRegular() {
+				writer.WriteStdout(fmt.Sprintf("Skipping %s: not a regular file", path))
 				return nil
 			}
 
@@ -142,7 +146,12 @@ func (h *TarHandler) Extract(ctx context.Context, opts ExtractOptions, writer Pr
 			return fmt.Errorf("failed to read tar header: %w", err)
 		}
 
-		path, err := ValidateExtractPath(opts.DestinationPath, header.Name)
+		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeDir {
+			writer.WriteError(fmt.Sprintf("Skipping %s: not a regular file or directory", header.Name))
+			continue
+		}
+
+		path, err := containedPath(opts.DestinationPath, header.Name)
 		if err != nil {
 			writer.WriteError(fmt.Sprintf("Skipping file outside destination: %s", header.Name))
 			continue

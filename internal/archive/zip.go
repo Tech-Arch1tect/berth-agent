@@ -28,7 +28,7 @@ func (h *ZipHandler) Create(ctx context.Context, basePath string, opts CreateOpt
 	fileCount := 0
 
 	for _, includePath := range opts.IncludePaths {
-		fullPath := filepath.Join(basePath, includePath)
+		fullPath := includePath
 
 		err := filepath.Walk(fullPath, func(path string, info os.FileInfo, err error) error {
 			select {
@@ -39,6 +39,11 @@ func (h *ZipHandler) Create(ctx context.Context, basePath string, opts CreateOpt
 
 			if err != nil {
 				writer.WriteError(fmt.Sprintf("Error accessing %s: %v", path, err))
+				return nil
+			}
+
+			if !info.IsDir() && !info.Mode().IsRegular() {
+				writer.WriteStdout(fmt.Sprintf("Skipping %s: not a regular file", path))
 				return nil
 			}
 
@@ -119,7 +124,12 @@ func (h *ZipHandler) Extract(ctx context.Context, opts ExtractOptions, writer Pr
 		default:
 		}
 
-		path, err := ValidateExtractPath(opts.DestinationPath, file.Name)
+		if !file.FileInfo().IsDir() && !file.FileInfo().Mode().IsRegular() {
+			writer.WriteError(fmt.Sprintf("Skipping %s: not a regular file or directory", file.Name))
+			continue
+		}
+
+		path, err := containedPath(opts.DestinationPath, file.Name)
 		if err != nil {
 			writer.WriteError(fmt.Sprintf("Skipping file outside destination: %s", file.Name))
 			continue

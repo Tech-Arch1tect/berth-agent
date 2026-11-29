@@ -36,15 +36,28 @@ func (s *Service) CreateArchive(ctx context.Context, basePath string, opts Creat
 		return fmt.Errorf("output path is required")
 	}
 
-	outputPath := filepath.Join(basePath, opts.OutputPath)
-	if err := EnsureWithinStackPath(outputPath, basePath); err != nil {
+	root, err := filepath.EvalSymlinks(basePath)
+	if err != nil {
+		return fmt.Errorf("cannot resolve stack directory: %w", err)
+	}
+	outputPath, err := StackPath(root, opts.OutputPath)
+	if err != nil {
 		return err
+	}
+	includes := make([]string, 0, len(opts.IncludePaths))
+	for _, include := range opts.IncludePaths {
+		resolved, err := StackPath(root, include)
+		if err != nil {
+			return err
+		}
+		includes = append(includes, resolved)
 	}
 
 	opts.OutputPath = outputPath
+	opts.IncludePaths = includes
 	writer.WriteStdout(fmt.Sprintf("Creating %s archive: %s", opts.Format, filepath.Base(outputPath)))
 
-	return handler.Create(ctx, basePath, opts, writer)
+	return handler.Create(ctx, root, opts, writer)
 }
 
 func (s *Service) ExtractArchive(ctx context.Context, basePath string, opts ExtractOptions, writer ProgressWriter) error {
@@ -56,13 +69,12 @@ func (s *Service) ExtractArchive(ctx context.Context, basePath string, opts Extr
 		opts.DestinationPath = "."
 	}
 
-	archivePath := filepath.Join(basePath, opts.ArchivePath)
-	destinationPath := filepath.Join(basePath, opts.DestinationPath)
-
-	if err := EnsureWithinStackPath(archivePath, basePath); err != nil {
+	archivePath, err := StackPath(basePath, opts.ArchivePath)
+	if err != nil {
 		return err
 	}
-	if err := EnsureWithinStackPath(destinationPath, basePath); err != nil {
+	destinationPath, err := StackPath(basePath, opts.DestinationPath)
+	if err != nil {
 		return err
 	}
 
