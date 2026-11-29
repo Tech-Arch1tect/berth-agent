@@ -194,24 +194,30 @@ func (s *Service) PreviewCompose(ctx context.Context, stackName string, changes 
 var serviceDefRegex = regexp.MustCompile(`(?m)^  [a-zA-Z][a-zA-Z0-9_-]*:\s*$`)
 
 func addBlankLinesBetweenSections(yaml string) string {
-	lines := strings.Split(yaml, "\n")
 	var result []string
-	inServices := false
-
-	for i, line := range lines {
-		if strings.HasPrefix(line, "services:") {
-			inServices = true
-		} else if len(line) > 0 && line[0] != ' ' && line[0] != '#' {
-			inServices = false
+	inServices, seenSection, seenService := false, false, false
+	separate := func() {
+		at := len(result)
+		for at > 0 && strings.HasPrefix(strings.TrimSpace(result[at-1]), "#") {
+			at--
 		}
+		result = append(result[:at], append([]string{""}, result[at:]...)...)
+	}
 
-		if inServices && i > 0 && serviceDefRegex.MatchString(line) {
-			prev := lines[i-1]
-			if len(prev) > 0 && prev != "" {
-				result = append(result, "")
+	for _, line := range strings.Split(yaml, "\n") {
+		if len(line) > 0 && line[0] != ' ' && line[0] != '#' && line[0] != '-' {
+			if seenSection {
+				separate()
 			}
+			seenSection = true
+			inServices = strings.HasPrefix(line, "services:")
+			seenService = false
+		} else if inServices && serviceDefRegex.MatchString(line) {
+			if seenService {
+				separate()
+			}
+			seenService = true
 		}
-
 		result = append(result, line)
 	}
 
