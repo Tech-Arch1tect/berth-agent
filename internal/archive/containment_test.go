@@ -2,6 +2,7 @@ package archive
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"context"
 	"errors"
 	"os"
@@ -167,4 +168,39 @@ func TestExtractionStaysInsideTheDestination(t *testing.T) {
 	if content, err := os.ReadFile(filepath.Join(web, "fine", "ok.txt")); err != nil || string(content) != "ok" {
 		t.Fatalf("normal entry not extracted: %q %v", content, err)
 	}
+}
+
+func TestArchiveLeavesOutItsOwnOutput(t *testing.T) {
+	for _, test := range []struct {
+		format, output string
+		names          func(t *testing.T, path string) []string
+	}{
+		{"tar", "self.tar", tarNames},
+		{"zip", "self.zip", zipNames},
+	} {
+		t.Run(test.format, func(t *testing.T) {
+			_, web := archiveFixture(t)
+			if err := NewService().CreateArchive(context.Background(), web, CreateOptions{Format: test.format, Compression: "none", OutputPath: test.output}, &recordingWriter{}); err != nil {
+				t.Fatal(err)
+			}
+			names := strings.Join(test.names(t, filepath.Join(web, test.output)), ",")
+			if strings.Contains(names, test.output) || !strings.Contains(names, "docker-compose.yml") || strings.Contains(names, "host.txt") {
+				t.Fatalf("archive entries %s", names)
+			}
+		})
+	}
+}
+
+func zipNames(t *testing.T, archive string) []string {
+	t.Helper()
+	reader, err := zip.OpenReader(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var names []string
+	for _, file := range reader.File {
+		names = append(names, file.Name)
+	}
+	return names
 }

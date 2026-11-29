@@ -42,6 +42,9 @@ func (h *ZipHandler) Create(ctx context.Context, basePath string, opts CreateOpt
 				return nil
 			}
 
+			if path == opts.OutputPath {
+				return nil
+			}
 			if !info.IsDir() && !info.Mode().IsRegular() {
 				writer.WriteStdout(fmt.Sprintf("Skipping %s: not a regular file", path))
 				return nil
