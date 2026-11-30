@@ -7,6 +7,7 @@ services:
       - ACCESS_TOKEN=${ACCESS_TOKEN}
       - PORT=${PORT:-8080}
       - STACK_LOCATION=${STACK_LOCATION:-/opt/compose}
+      - SECRETS_LOCATION=${SECRETS_LOCATION:-/var/lib/berth/secrets}
       - GRYPE_SCANNER_URL=https://berth-grype-scanner:8082
       - GRYPE_SCANNER_TOKEN=${ACCESS_TOKEN}
       - BACKUP_LOCATION=${BACKUP_LOCATION:-}
@@ -17,6 +18,7 @@ services:
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
       - /proc:/proc:ro
       - ${STACK_LOCATION:-/opt/compose}:${STACK_LOCATION:-/opt/compose}
+      - ${SECRETS_LOCATION:-/var/lib/berth/secrets}:${SECRETS_LOCATION:-/var/lib/berth/secrets}
       - ./ssl:/app/ssl
       - ./logs/agent/:/var/log/berth-agent/
       - ./data/scans/:/var/lib/berth-agent/scans/
@@ -34,6 +36,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${STACK_LOCATION:-/opt/compose}:${STACK_LOCATION:-/opt/compose}
+      - ${SECRETS_LOCATION:-/var/lib/berth/secrets}:${SECRETS_LOCATION:-/var/lib/berth/secrets}
       - ./ssl:/app/ssl
       - ./logs/sidecar/:/var/log/berth-agent/
     restart: unless-stopped

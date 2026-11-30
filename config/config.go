@@ -11,6 +11,7 @@ type Config struct {
 	AccessToken            string
 	Port                   string
 	StackLocation          string
+	SecretsLocation        string
 	APILogEnabled          bool
 	APILogFilePath         string
 	APILogSizeLimitMB      int
@@ -34,6 +35,7 @@ func NewConfig() *Config {
 		AccessToken:            getEnv("ACCESS_TOKEN", ""),
 		Port:                   getEnv("PORT", "8080"),
 		StackLocation:          getEnv("STACK_LOCATION", "/opt/compose"),
+		SecretsLocation:        getEnv("SECRETS_LOCATION", "/var/lib/berth/secrets"),
 		APILogEnabled:          getEnvBool("API_LOG_ENABLED", false),
 		APILogFilePath:         getEnv("API_LOG_FILE_PATH", "/var/log/berth-agent/api.jsonl"),
 		APILogSizeLimitMB:      getEnvInt("API_LOG_SIZE_LIMIT_MB", 100),

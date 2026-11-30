@@ -313,6 +313,17 @@ func (s *Service) applyServiceChangesToYaml(root *yaml.Node, serviceChanges map[
 				s.setYamlNode(serviceNode, "networks", s.buildServiceNetworksNode(*svcChanges.Networks))
 			}
 		}
+		if svcChanges.Secrets != nil {
+			if len(*svcChanges.Secrets) == 0 {
+				s.deleteYamlKey(serviceNode, "secrets")
+			} else {
+				secretsNode := createSequenceNode()
+				for _, name := range *svcChanges.Secrets {
+					secretsNode.Content = append(secretsNode.Content, createScalarNode(name))
+				}
+				s.setYamlNode(serviceNode, "secrets", secretsNode)
+			}
+		}
 	}
 
 	return nil

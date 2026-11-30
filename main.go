@@ -7,6 +7,7 @@ import (
 	"github.com/tech-arch1tect/berth-agent/internal/audit"
 	"github.com/tech-arch1tect/berth-agent/internal/auth"
 	"github.com/tech-arch1tect/berth-agent/internal/backup"
+	"github.com/tech-arch1tect/berth-agent/internal/secrets"
 	"github.com/tech-arch1tect/berth-agent/internal/composeeditor"
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/files"
@@ -72,6 +73,7 @@ func runAgent() {
 		images.Module,
 		composeeditor.Module,
 		vulnscan.Module,
+		secrets.Module,
 		fx.Provide(NewEcho),
 		fx.Provide(NewWebSocketHandler),
 		fx.Invoke(RegisterRoutes),
@@ -120,6 +122,7 @@ func RegisterRoutes(
 	composeEditorHandler *composeeditor.Handler,
 	vulnscanHandler *vulnscan.Handler,
 	backupHandler *backup.Handler,
+	secretsHandler *secrets.Handler,
 	logger *logging.Logger,
 ) {
 	verifier, responder, err := agentsign.LoadMaterial(ssl.CertDir)
@@ -175,6 +178,11 @@ func RegisterRoutes(
 	api.POST("/stacks/:stackName/files/chown", filesHandler.Chown)
 	api.GET("/stacks/:stackName/files/download", filesHandler.DownloadFile)
 	api.GET("/stacks/:stackName/files/stats", filesHandler.GetDirectoryStats)
+
+	api.GET("/stacks/:stackName/secrets", secretsHandler.List)
+	api.PUT("/stacks/:stackName/secrets/:secretName", secretsHandler.Set)
+	api.POST("/stacks/:stackName/secrets/:secretName/generate", secretsHandler.Generate)
+	api.DELETE("/stacks/:stackName/secrets/:secretName", secretsHandler.Delete)
 
 	api.POST("/images/check-updates", imagesHandler.CheckImageUpdates)
 	api.GET("/images/running", imagesHandler.ListRunningContainerImages)

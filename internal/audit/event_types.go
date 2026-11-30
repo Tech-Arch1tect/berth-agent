@@ -64,6 +64,12 @@ const (
 	EventAuthFailure = "auth.failure"
 )
 
+const (
+	EventSecretSet      = "secret.set"
+	EventSecretGenerate = "secret.generate"
+	EventSecretDelete   = "secret.delete"
+)
+
 func GetEventCategory(eventType string) string {
 	switch eventType {
 	case EventFileRead, EventFileWrite, EventFileDelete, EventFileRename,
@@ -88,6 +94,9 @@ func GetEventCategory(eventType string) string {
 	case EventVulnscanStarted, EventVulnscanCompleted, EventVulnscanRetrieved, EventVulnscanStatus:
 		return "vulnscan"
 
+	case EventSecretSet, EventSecretGenerate, EventSecretDelete:
+		return "secret"
+
 	case EventTerminalConnected, EventTerminalDisconnected:
 		return "terminal"
 
@@ -102,7 +111,8 @@ func GetEventCategory(eventType string) string {
 func GetEventSeverity(eventType string) string {
 	switch eventType {
 
-	case EventFileDelete, EventMaintenancePrune, EventMaintenanceDeleteResource:
+	case EventFileDelete, EventMaintenancePrune, EventMaintenanceDeleteResource,
+		EventSecretSet, EventSecretGenerate, EventSecretDelete:
 		return "critical"
 
 	case EventFileWrite, EventFileRename, EventFileCopy, EventFileChmod, EventFileChown,
