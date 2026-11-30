@@ -3,8 +3,8 @@ package vulnscan
 import (
 	"errors"
 	"github.com/tech-arch1tect/berth-agent/internal/common"
-	"net/http"
 	"github.com/tech-arch1tect/berth-agent/internal/validation"
+	"net/http"
 	"regexp"
 	"strings"
 

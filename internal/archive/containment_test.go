@@ -22,8 +22,8 @@ func archiveFixture(t *testing.T) (stacks, web string) {
 	stacks = t.TempDir()
 	web = filepath.Join(stacks, "web")
 	for dir, files := range map[string]map[string]string{
-		"web":      {"docker-compose.yml": "services: {}", "data/keep.txt": "keep"},
-		"web2":     {"secret.txt": "sibling secret"},
+		"web":       {"docker-compose.yml": "services: {}", "data/keep.txt": "keep"},
+		"web2":      {"secret.txt": "sibling secret"},
 		"elsewhere": {"host.txt": "host secret"},
 	} {
 		for name, content := range files {

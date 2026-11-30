@@ -29,20 +29,20 @@ type NewServiceConfig struct {
 }
 
 type ServiceChanges struct {
-	Image       *string                          `json:"image,omitempty"`
-	Ports       *[]PortMapping                   `json:"ports,omitempty"`
-	Environment map[string]*string               `json:"environment,omitempty"`
-	Volumes     *[]VolumeMount                   `json:"volumes,omitempty"`
-	Command     *CommandConfig                   `json:"command,omitempty"`
-	Entrypoint  *CommandConfig                   `json:"entrypoint,omitempty"`
-	DependsOn   map[string]DependsOnConfig       `json:"depends_on,omitempty"`
-	Healthcheck *HealthcheckConfig               `json:"healthcheck,omitempty"`
-	Restart     *string                          `json:"restart,omitempty"`
-	Labels      map[string]*string               `json:"labels,omitempty"`
-	Deploy      *DeployConfig                    `json:"deploy,omitempty"`
-	Build       *BuildConfig                     `json:"build,omitempty"`
+	Image       *string                           `json:"image,omitempty"`
+	Ports       *[]PortMapping                    `json:"ports,omitempty"`
+	Environment map[string]*string                `json:"environment,omitempty"`
+	Volumes     *[]VolumeMount                    `json:"volumes,omitempty"`
+	Command     *CommandConfig                    `json:"command,omitempty"`
+	Entrypoint  *CommandConfig                    `json:"entrypoint,omitempty"`
+	DependsOn   map[string]DependsOnConfig        `json:"depends_on,omitempty"`
+	Healthcheck *HealthcheckConfig                `json:"healthcheck,omitempty"`
+	Restart     *string                           `json:"restart,omitempty"`
+	Labels      map[string]*string                `json:"labels,omitempty"`
+	Deploy      *DeployConfig                     `json:"deploy,omitempty"`
+	Build       *BuildConfig                      `json:"build,omitempty"`
 	Networks    *map[string]*ServiceNetworkConfig `json:"networks,omitempty"`
-	Secrets     *[]string                        `json:"secrets,omitempty"`
+	Secrets     *[]string                         `json:"secrets,omitempty"`
 }
 
 type ServiceNetworkConfig struct {
