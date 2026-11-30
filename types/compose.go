@@ -41,7 +41,7 @@ type ServiceChanges struct {
 	Labels      map[string]*string               `json:"labels,omitempty"`
 	Deploy      *DeployConfig                    `json:"deploy,omitempty"`
 	Build       *BuildConfig                     `json:"build,omitempty"`
-	Networks    map[string]*ServiceNetworkConfig `json:"networks,omitempty"`
+	Networks    *map[string]*ServiceNetworkConfig `json:"networks,omitempty"`
 }
 
 type ServiceNetworkConfig struct {
