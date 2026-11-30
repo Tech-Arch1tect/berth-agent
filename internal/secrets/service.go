@@ -1,8 +1,6 @@
 package secrets
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -19,7 +17,6 @@ import (
 
 const (
 	MaxValueBytes   = 64 * 1024
-	generatedBytes  = 32
 	directoryMode   = 0o700
 	secretFileMode  = 0o644
 	temporaryPrefix = ".tmp-"
@@ -93,12 +90,12 @@ func (s *Service) Set(stackName, name string, value []byte) error {
 	return s.write(stackName, name, value)
 }
 
-func (s *Service) Generate(stackName, name string) error {
-	raw := make([]byte, generatedBytes)
-	if _, err := rand.Read(raw); err != nil {
+func (s *Service) Generate(stackName, name string, settings GenerateSettings) error {
+	value, err := generateValue(settings)
+	if err != nil {
 		return err
 	}
-	return s.write(stackName, name, []byte(base64.RawURLEncoding.EncodeToString(raw)))
+	return s.write(stackName, name, value)
 }
 
 func (s *Service) Delete(stackName, name string) error {

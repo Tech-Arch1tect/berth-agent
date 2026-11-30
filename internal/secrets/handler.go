@@ -38,20 +38,38 @@ func (h *Handler) Set(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 	}
-	return h.change(c, audit.EventSecretSet, h.service.Set(c.Param("stackName"), c.Param("secretName"), []byte(req.Value)))
+	return h.change(c, audit.EventSecretSet, nil, h.service.Set(c.Param("stackName"), c.Param("secretName"), []byte(req.Value)))
 }
 
 func (h *Handler) Generate(c echo.Context) error {
-	return h.change(c, audit.EventSecretGenerate, h.service.Generate(c.Param("stackName"), c.Param("secretName")))
+	var options GenerateOptions
+	if err := c.Bind(&options); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	}
+	settings, err := options.Resolve()
+	if err != nil {
+		return h.change(c, audit.EventSecretGenerate, nil, err)
+	}
+	return h.change(c, audit.EventSecretGenerate, map[string]any{
+		"length":            settings.Length,
+		"lowercase":         settings.Lowercase,
+		"uppercase":         settings.Uppercase,
+		"digits":            settings.Digits,
+		"symbols":           settings.Symbols,
+		"exclude_ambiguous": settings.ExcludeAmbiguous,
+	}, h.service.Generate(c.Param("stackName"), c.Param("secretName"), settings))
 }
 
 func (h *Handler) Delete(c echo.Context) error {
-	return h.change(c, audit.EventSecretDelete, h.service.Delete(c.Param("stackName"), c.Param("secretName")))
+	return h.change(c, audit.EventSecretDelete, nil, h.service.Delete(c.Param("stackName"), c.Param("secretName")))
 }
 
-func (h *Handler) change(c echo.Context, event string, err error) error {
+func (h *Handler) change(c echo.Context, event string, settings map[string]any, err error) error {
 	stackName, secretName := c.Param("stackName"), c.Param("secretName")
 	metadata := map[string]any{"secret": secretName}
+	for key, value := range settings {
+		metadata[key] = value
+	}
 	if err != nil {
 		h.auditService.LogStackEvent(event, c.RealIP(), stackName, false, err.Error(), metadata)
 		return secretError(c, err)
@@ -67,7 +85,8 @@ func secretError(c echo.Context, err error) error {
 	case errors.Is(err, ErrStackNotFound), errors.Is(err, ErrSecretNotFound):
 		status, message = http.StatusNotFound, err.Error()
 	case errors.Is(err, ErrInvalidSecretName), errors.Is(err, ErrValueEmpty),
-		errors.Is(err, ErrValueTooLarge), errors.Is(err, ErrUnsafePath):
+		errors.Is(err, ErrValueTooLarge), errors.Is(err, ErrUnsafePath),
+		errors.Is(err, ErrGeneratedLength), errors.Is(err, ErrNoCharacterSet):
 		status, message = http.StatusBadRequest, err.Error()
 	}
 	return c.JSON(status, map[string]string{"error": message})

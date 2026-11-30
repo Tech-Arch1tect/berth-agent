@@ -89,8 +89,12 @@ func TestGenerateWritesADifferentRandomValueEachTime(t *testing.T) {
 	f := newFixture(t)
 	path := filepath.Join(f.secrets, "demo", "token")
 	var values []string
+	settings, err := GenerateOptions{}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
-		if err := f.service.Generate("demo", "token"); err != nil {
+		if err := f.service.Generate("demo", "token", settings); err != nil {
 			t.Fatal(err)
 		}
 		content, err := os.ReadFile(path)
@@ -99,7 +103,7 @@ func TestGenerateWritesADifferentRandomValueEachTime(t *testing.T) {
 		}
 		values = append(values, string(content))
 	}
-	if len(values[0]) < 40 || values[0] == values[1] {
+	if len(values[0]) != DefaultGeneratedLength || values[0] == values[1] {
 		t.Fatalf("generated values %q", values)
 	}
 }
