@@ -72,8 +72,11 @@ func (h *Handler) UpdateCompose(c echo.Context) error {
 
 func composeError(c echo.Context, err error) error {
 	status := http.StatusInternalServerError
-	if errors.Is(err, ErrStackNotFound) {
+	switch {
+	case errors.Is(err, ErrStackNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, ErrInvalidCompose):
+		status = http.StatusUnprocessableEntity
 	}
 	return c.JSON(status, map[string]string{"error": err.Error()})
 }

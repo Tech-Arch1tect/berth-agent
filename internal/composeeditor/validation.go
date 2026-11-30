@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/compose-spec/compose-go/v2/cli"
@@ -12,7 +13,7 @@ import (
 
 var wdMutex sync.Mutex
 
-func (s *Service) validateComposeYaml(stackPath, yamlContent string) error {
+func (s *Service) validateComposeYaml(stackPath, composeName, yamlContent string) error {
 	tempFile, err := os.CreateTemp(stackPath, "compose-validate-*.yml")
 	if err != nil {
 		return fmt.Errorf("failed to create temp file: %w", err)
@@ -53,7 +54,8 @@ func (s *Service) validateComposeYaml(stackPath, yamlContent string) error {
 
 	_, err = cli.ProjectFromOptions(context.Background(), options)
 	if err != nil {
-		return fmt.Errorf("invalid compose file: %w", err)
+		reason := strings.ReplaceAll(err.Error(), tempPath, composeName)
+		return fmt.Errorf("%w: %s", ErrInvalidCompose, reason)
 	}
 
 	return nil

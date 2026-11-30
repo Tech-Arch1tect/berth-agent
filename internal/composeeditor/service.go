@@ -16,7 +16,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var ErrStackNotFound = errors.New("stack not found")
+var (
+	ErrStackNotFound  = errors.New("stack not found")
+	ErrInvalidCompose = errors.New("invalid compose change")
+)
 
 type Service struct {
 	stackLocation string
@@ -99,15 +102,9 @@ func (s *Service) findComposeFile(stackPath string) (string, error) {
 }
 
 func (s *Service) UpdateCompose(ctx context.Context, stackName string, changes ComposeChanges) error {
-	stackPath := filepath.Join(s.stackLocation, stackName)
-
-	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
-		return fmt.Errorf("%w: %s", ErrStackNotFound, stackName)
-	}
-
-	composeFile, err := s.findComposeFile(stackPath)
+	composeFile, _, modifiedYaml, err := s.renderChanges(stackName, changes)
 	if err != nil {
-		return fmt.Errorf("failed to find compose file: %w", err)
+		return err
 	}
 
 	s.logger.Debug("updating compose file",
@@ -115,35 +112,7 @@ func (s *Service) UpdateCompose(ctx context.Context, stackName string, changes C
 		zap.String("file", composeFile),
 	)
 
-	content, err := os.ReadFile(composeFile)
-	if err != nil {
-		return fmt.Errorf("failed to read compose file: %w", err)
-	}
-
-	var doc yaml.Node
-	if err := yaml.Unmarshal(content, &doc); err != nil {
-		return fmt.Errorf("failed to parse compose file: %w", err)
-	}
-
-	if err := s.applyChangesToYaml(&doc, changes); err != nil {
-		return fmt.Errorf("failed to apply changes: %w", err)
-	}
-
-	var buf bytes.Buffer
-	encoder := yaml.NewEncoder(&buf)
-	encoder.SetIndent(2)
-	if err := encoder.Encode(&doc); err != nil {
-		return fmt.Errorf("failed to encode yaml: %w", err)
-	}
-	encoder.Close()
-
-	yamlContent := addBlankLinesBetweenSections(buf.String())
-
-	if err := s.validateComposeYaml(stackPath, yamlContent); err != nil {
-		return fmt.Errorf("validation failed: %w", err)
-	}
-
-	if err := os.WriteFile(composeFile, []byte(yamlContent), 0644); err != nil {
+	if err := os.WriteFile(composeFile, []byte(modifiedYaml), 0644); err != nil {
 		return fmt.Errorf("failed to write compose file: %w", err)
 	}
 
@@ -151,44 +120,51 @@ func (s *Service) UpdateCompose(ctx context.Context, stackName string, changes C
 }
 
 func (s *Service) PreviewCompose(ctx context.Context, stackName string, changes ComposeChanges) (originalYaml, modifiedYaml string, err error) {
+	_, originalYaml, modifiedYaml, err = s.renderChanges(stackName, changes)
+	return originalYaml, modifiedYaml, err
+}
+
+func (s *Service) renderChanges(stackName string, changes ComposeChanges) (composeFile, originalYaml, modifiedYaml string, err error) {
 	stackPath := filepath.Join(s.stackLocation, stackName)
 
 	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
-		return "", "", fmt.Errorf("%w: %s", ErrStackNotFound, stackName)
+		return "", "", "", fmt.Errorf("%w: %s", ErrStackNotFound, stackName)
 	}
 
-	composeFile, err := s.findComposeFile(stackPath)
+	composeFile, err = s.findComposeFile(stackPath)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to find compose file: %w", err)
+		return "", "", "", fmt.Errorf("failed to find compose file: %w", err)
 	}
 
 	content, err := os.ReadFile(composeFile)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to read compose file: %w", err)
+		return "", "", "", fmt.Errorf("failed to read compose file: %w", err)
 	}
-
-	originalYaml = string(content)
 
 	var doc yaml.Node
 	if err := yaml.Unmarshal(content, &doc); err != nil {
-		return "", "", fmt.Errorf("failed to parse compose file: %w", err)
+		return "", "", "", fmt.Errorf("failed to parse compose file: %w", err)
 	}
 
 	if err := s.applyChangesToYaml(&doc, changes); err != nil {
-		return "", "", fmt.Errorf("failed to apply changes: %w", err)
+		return "", "", "", fmt.Errorf("%w: %s", ErrInvalidCompose, err.Error())
 	}
 
 	var buf bytes.Buffer
 	encoder := yaml.NewEncoder(&buf)
 	encoder.SetIndent(2)
 	if err := encoder.Encode(&doc); err != nil {
-		return "", "", fmt.Errorf("failed to encode yaml: %w", err)
+		return "", "", "", fmt.Errorf("failed to encode yaml: %w", err)
 	}
 	encoder.Close()
 
 	modifiedYaml = addBlankLinesBetweenSections(buf.String())
 
-	return originalYaml, modifiedYaml, nil
+	if err := s.validateComposeYaml(stackPath, filepath.Base(composeFile), modifiedYaml); err != nil {
+		return "", "", "", err
+	}
+
+	return composeFile, string(content), modifiedYaml, nil
 }
 
 var serviceDefRegex = regexp.MustCompile(`(?m)^  [a-zA-Z][a-zA-Z0-9_-]*:\s*$`)

@@ -68,3 +68,41 @@ func TestComposeRoutesStillAnswerServerErrorsForOtherFailures(t *testing.T) {
 		t.Fatalf("stack without a compose file: status %d body %s", recorder.Code, recorder.Body.String())
 	}
 }
+
+func TestRejectedComposeChangesAnswerUnprocessableWithoutHostPaths(t *testing.T) {
+	handler, stacks := composeHandlerForTest(t)
+	stack := filepath.Join(stacks, "demo")
+	if err := os.Mkdir(stack, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original := "services:\n  app:\n    image: busybox\n    command:\n      run: now\n"
+	if err := os.WriteFile(filepath.Join(stack, "compose.yml"), []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name   string
+		body   string
+		reason string
+	}{
+		{"invalid result on update", `{"changes":{}}`, "validating compose.yml: services.app.command must be"},
+		{"invalid result on preview", `{"changes":{},"preview":true}`, "validating compose.yml: services.app.command must be"},
+		{"unknown service", `{"changes":{"service_changes":{"nope":{"image":"busybox"}}}}`, "service not found: nope"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := callCompose(t, handler.UpdateCompose, http.MethodPatch, "demo", test.body)
+			body := recorder.Body.String()
+			if recorder.Code != http.StatusUnprocessableEntity || !strings.Contains(body, test.reason) {
+				t.Fatalf("status %d body %s", recorder.Code, body)
+			}
+			if strings.Contains(body, stacks) || strings.Contains(body, "compose-validate") {
+				t.Fatalf("reason exposes a host path: %s", body)
+			}
+		})
+	}
+
+	written, err := os.ReadFile(filepath.Join(stack, "compose.yml"))
+	if err != nil || string(written) != original {
+		t.Fatalf("a rejected change rewrote the compose file: %q %v", written, err)
+	}
+}
