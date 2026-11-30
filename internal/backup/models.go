@@ -14,6 +14,7 @@ const (
 	KindVolume          ComponentKind = "volume"
 	KindBindMount       ComponentKind = "bind-mount"
 	KindAnonymousVolume ComponentKind = "anonymous-volume"
+	KindSecrets         ComponentKind = "secrets"
 )
 
 type VolumeDefinition struct {

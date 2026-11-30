@@ -437,6 +437,13 @@ func (s *Service) enumerateComponents(ctx context.Context, stackName, stackPath 
 	}
 
 	s.enrichVolumeDefinitions(ctx, components)
+	secrets, err := secretsComponent(s.cfg.SecretsLocation, s.cfg.BackupLocation, stackName)
+	if err != nil {
+		return nil, nil, err
+	}
+	if secrets != nil {
+		components = append(components, *secrets)
+	}
 	return components, skipped, nil
 }
 
@@ -517,7 +524,7 @@ func (s *Service) resolveAnonymousVolumes(ctx context.Context, identity stackIde
 func (s *Service) precheckSources(ctx context.Context, image string, run *Run) error {
 	var hostPaths []string
 	for _, component := range run.Components {
-		if component.Kind == KindStackDirectory || component.Kind == KindBindMount {
+		if component.Kind == KindStackDirectory || component.Kind == KindBindMount || component.Kind == KindSecrets {
 			hostPaths = append(hostPaths, component.SourcePath)
 		}
 	}
@@ -531,7 +538,7 @@ func (s *Service) precheckSources(ctx context.Context, image string, run *Run) e
 	var missing []string
 	for i := range run.Components {
 		component := &run.Components[i]
-		if component.Kind != KindStackDirectory && component.Kind != KindBindMount {
+		if component.Kind != KindStackDirectory && component.Kind != KindBindMount && component.Kind != KindSecrets {
 			continue
 		}
 		probe := types[component.SourcePath]

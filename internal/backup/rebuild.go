@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -96,7 +97,7 @@ func (s *Service) RebuildIndex(ctx context.Context, stackName, password string, 
 		return result, resticOperationError("reading the repository's snapshots", snapshots)
 	}
 
-	rebuilt, err := runsFromSnapshots(snapshots.output, stackName, stackPath)
+	rebuilt, err := runsFromSnapshots(snapshots.output, stackName, stackPath, s.cfg.SecretsLocation)
 	if err != nil {
 		return result, err
 	}
@@ -182,7 +183,7 @@ func newestRun(runs []*Run) *Run {
 	return newest
 }
 
-func runsFromSnapshots(output, stackName, stackPath string) ([]*Run, error) {
+func runsFromSnapshots(output, stackName, stackPath, secretsLocation string) ([]*Run, error) {
 	var snapshots []snapshotJSON
 	if err := json.Unmarshal([]byte(output), &snapshots); err != nil {
 		return nil, fmt.Errorf("the repository returned snapshots that could not be parsed: %w", err)
@@ -212,7 +213,7 @@ func runsFromSnapshots(output, stackName, stackPath string) ([]*Run, error) {
 			byRunID[runID] = run
 			order = append(order, runID)
 		}
-		run.Components = append(run.Components, componentFromSnapshot(snapshot, componentID, stackPath))
+		run.Components = append(run.Components, componentFromSnapshot(snapshot, componentID, stackPath, filepath.Join(secretsLocation, stackName)))
 	}
 
 	runs := make([]*Run, 0, len(order))
@@ -283,7 +284,7 @@ func splitSnapshotTags(tags []string) (runID, label, componentID string, claimed
 	return runID, label, componentID, true, nil
 }
 
-func componentFromSnapshot(snapshot snapshotJSON, componentID, stackPath string) Component {
+func componentFromSnapshot(snapshot snapshotJSON, componentID, stackPath, secretsPath string) Component {
 	component := Component{
 		ID:         componentID,
 		Kind:       componentKindFromID(componentID),
@@ -292,6 +293,8 @@ func componentFromSnapshot(snapshot snapshotJSON, componentID, stackPath string)
 	switch component.Kind {
 	case KindStackDirectory:
 		component.SourcePath = stackPath
+	case KindSecrets:
+		component.SourcePath = secretsPath
 	case KindBindMount:
 		component.SourcePath = strings.TrimPrefix(componentID, string(KindBindMount)+":")
 	case KindVolume:

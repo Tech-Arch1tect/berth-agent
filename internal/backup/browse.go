@@ -47,6 +47,9 @@ func (s *Service) findSnapshotComponent(stackName, backupID, componentID string)
 	}
 	for i := range run.Components {
 		if run.Components[i].ID == componentID && run.Components[i].SnapshotID != "" {
+			if run.Components[i].Kind == KindSecrets {
+				return nil, nil, ErrComponentNotBrowsable
+			}
 			return run, &run.Components[i], nil
 		}
 	}

@@ -54,7 +54,7 @@ func repoMount(repoHostPath string, readOnly bool) mount.Mount {
 func componentSourceMount(c Component) (mount.Mount, error) {
 	target := componentSourceMountPath(c)
 	switch c.Kind {
-	case KindStackDirectory, KindBindMount:
+	case KindStackDirectory, KindBindMount, KindSecrets:
 		return mount.Mount{Type: mount.TypeBind, Source: c.SourcePath, Target: target, ReadOnly: true}, nil
 	case KindVolume, KindAnonymousVolume:
 		if c.VolumeName == "" {

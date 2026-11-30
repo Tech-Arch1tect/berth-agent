@@ -257,6 +257,8 @@ func (h *Handler) sendBrowseError(c echo.Context, err error) error {
 	switch {
 	case errors.Is(err, ErrRunNotFound):
 		return common.SendNotFound(c, "backup not found")
+	case errors.Is(err, ErrComponentNotBrowsable):
+		return common.SendForbidden(c, err.Error())
 	case errors.Is(err, ErrComponentNotFound), errors.Is(err, ErrPathNotFound):
 		return common.SendNotFound(c, err.Error())
 	case errors.Is(err, ErrNotADirectory):

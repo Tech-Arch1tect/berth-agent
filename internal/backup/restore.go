@@ -500,14 +500,16 @@ func restoreKindRank(kind ComponentKind) int {
 	switch kind {
 	case KindStackDirectory:
 		return 0
-	case KindBindMount:
+	case KindSecrets:
 		return 1
-	case KindVolume:
+	case KindBindMount:
 		return 2
-	case KindAnonymousVolume:
+	case KindVolume:
 		return 3
-	default:
+	case KindAnonymousVolume:
 		return 4
+	default:
+		return 5
 	}
 }
 
@@ -520,7 +522,7 @@ func orderComponentsForRestore(components []Component) {
 func restoreTargetMount(component Component) (mount.Mount, error) {
 	target := componentSourceMountPath(component)
 	switch component.Kind {
-	case KindStackDirectory, KindBindMount:
+	case KindStackDirectory, KindBindMount, KindSecrets:
 		return mount.Mount{
 			Type:   mount.TypeBind,
 			Source: component.SourcePath,
@@ -544,6 +546,11 @@ const helperRestoreParent = "/berth-restore/parent"
 func (s *Service) restoreComponent(ctx context.Context, image string, opts RestoreOptions, run *Run, component Component, writer ProgressWriter) error {
 	writer.WriteProgress("Restoring " + component.ID + "...")
 
+	if component.Kind == KindSecrets {
+		if err := prepareSecretsRestoreTarget(s.cfg.SecretsLocation, component.SourcePath); err != nil {
+			return err
+		}
+	}
 	if component.Kind == KindBindMount && component.IsFile {
 		return s.restoreFileComponent(ctx, image, opts.Password, opts.Repository, run, component, writer)
 	}
