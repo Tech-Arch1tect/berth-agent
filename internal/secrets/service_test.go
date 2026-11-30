@@ -52,6 +52,9 @@ func mode(t *testing.T, path string) os.FileMode {
 
 func TestSetWritesTheValueWithLockedDirectories(t *testing.T) {
 	f := newFixture(t)
+	if err := os.MkdirAll(f.secrets, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.service.Set("demo", "db_password", []byte("first")); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +80,7 @@ func TestSetWritesTheValueWithLockedDirectories(t *testing.T) {
 	}
 
 	listed, err := f.service.List("demo")
-	if err != nil || len(listed) != 1 || listed[0].Name != "db_password" {
+	if err != nil || len(listed) != 1 || listed[0].Name != "db_password" || listed[0].Path != path {
 		t.Fatalf("list %v %v", listed, err)
 	}
 }

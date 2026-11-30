@@ -39,6 +39,7 @@ var (
 type Secret struct {
 	Name      string    `json:"name"`
 	UpdatedAt time.Time `json:"updated_at"`
+	Path      string    `json:"path"`
 }
 
 type Service struct {
@@ -76,7 +77,7 @@ func (s *Service) List(stackName string) ([]Secret, error) {
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, Secret{Name: entry.Name(), UpdatedAt: info.ModTime().UTC()})
+		result = append(result, Secret{Name: entry.Name(), UpdatedAt: info.ModTime().UTC(), Path: filepath.Join(dir, entry.Name())})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	return result, nil
@@ -201,6 +202,9 @@ func ensurePrivateDir(dir string) error {
 	}
 	if !info.IsDir() {
 		return ErrUnsafePath
+	}
+	if info.Mode().Perm() != directoryMode {
+		return os.Chmod(dir, directoryMode)
 	}
 	return nil
 }
