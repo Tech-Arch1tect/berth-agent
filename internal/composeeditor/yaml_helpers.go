@@ -125,7 +125,7 @@ func createSequenceNode() *yaml.Node {
 }
 
 func createScalarNode(value string) *yaml.Node {
-	return &yaml.Node{Kind: yaml.ScalarNode, Value: value}
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
 }
 
 func createNullNode() *yaml.Node {
