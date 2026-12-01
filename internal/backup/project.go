@@ -16,7 +16,7 @@ type stackIdentity struct {
 }
 
 func (s *Service) composeProjectName(stackName string) (string, bool) {
-	cmd, err := s.commandExec.ExecuteComposeCommand(stackName, "config", "--format", "json")
+	cmd, err := s.commandExec.ComposeCommand(context.Background(), stackName, "config", "--format", "json")
 	if err != nil {
 		return "", false
 	}

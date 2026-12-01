@@ -167,12 +167,12 @@ func (s *Service) executeRun(ctx context.Context, image, stackPath, password str
 			stopCommand, startCommand = "pause", "unpause"
 		}
 		writer.WriteProgress(fmt.Sprintf("Running docker compose %s before backup...", stopCommand))
-		if err := s.runComposeLifecycle(ctx, stackPath, stopCommand, writer); err != nil {
+		if err := s.runComposeLifecycle(ctx, run.StackName, stopCommand, writer); err != nil {
 			return fmt.Errorf("failed to %s the stack before backup: %w", stopCommand, err)
 		}
 		defer func() {
 			writer.WriteProgress(fmt.Sprintf("Running docker compose %s after backup...", startCommand))
-			if err := s.runComposeLifecycle(ctx, stackPath, startCommand, writer); err != nil {
+			if err := s.runComposeLifecycle(ctx, run.StackName, startCommand, writer); err != nil {
 				writer.WriteStderr(fmt.Sprintf("Failed to %s the stack after backup: %v", startCommand, err))
 				s.logger.Error("failed to restart stack after backup",
 					zap.String("run_id", run.ID),
@@ -394,7 +394,7 @@ type composeEnumeration struct {
 }
 
 func (s *Service) composeComponents(stackName, stackPath string) (composeEnumeration, error) {
-	cmd, err := s.commandExec.ExecuteComposeCommand(stackName, "config", "--format", "json")
+	cmd, err := s.commandExec.ComposeCommand(context.Background(), stackName, "config", "--format", "json")
 	if err != nil {
 		return composeEnumeration{}, err
 	}
@@ -580,14 +580,12 @@ func (s *Service) precheckSources(ctx context.Context, image string, run *Run) e
 	return nil
 }
 
-func (s *Service) runComposeLifecycle(ctx context.Context, stackPath, command string, writer ProgressWriter) error {
-	writer.WriteStdout(commandEcho("docker", []string{"compose", command}))
-	cmd := exec.CommandContext(ctx, "docker", "compose", command)
-	cmd.Dir = stackPath
-	cmd.Env = []string{
-		"PATH=/usr/local/bin:/usr/bin:/bin",
-		"HOME=/tmp",
+func (s *Service) runComposeLifecycle(ctx context.Context, stackName, command string, writer ProgressWriter) error {
+	cmd, err := s.commandExec.ComposeCommand(ctx, stackName, command)
+	if err != nil {
+		return err
 	}
+	writer.WriteStdout(commandEcho("docker", cmd.Args[1:]))
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

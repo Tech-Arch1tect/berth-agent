@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/tech-arch1tect/berth-agent/config"
+	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
 	"os"
 	"path/filepath"
@@ -84,21 +85,11 @@ func (s *Service) GetComposeConfig(ctx context.Context, stackName string) (*RawC
 }
 
 func (s *Service) findComposeFile(stackPath string) (string, error) {
-	candidates := []string{
-		"docker-compose.yml",
-		"docker-compose.yaml",
-		"compose.yml",
-		"compose.yaml",
+	files, err := docker.FindComposeFiles(stackPath)
+	if err != nil {
+		return "", err
 	}
-
-	for _, candidate := range candidates {
-		path := filepath.Join(stackPath, candidate)
-		if _, err := os.Stat(path); err == nil {
-			return path, nil
-		}
-	}
-
-	return "", fmt.Errorf("no compose file found in %s", stackPath)
+	return filepath.Join(stackPath, files.Main), nil
 }
 
 func (s *Service) UpdateCompose(ctx context.Context, stackName string, changes ComposeChanges) error {

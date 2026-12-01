@@ -3,6 +3,7 @@ package stack
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -319,40 +320,31 @@ func (s *Service) ListStacks() ([]Stack, error) {
 
 		stackPath := filepath.Join(s.stackLocation, entry.Name())
 
-		composeFiles := []string{
-			"docker-compose.yml",
-			"docker-compose.yaml",
-			"compose.yml",
-			"compose.yaml",
+		files, err := docker.FindComposeFiles(stackPath)
+		if errors.Is(err, docker.ErrNoComposeFile) {
+			continue
 		}
 
-		for _, filename := range composeFiles {
-			composePath := filepath.Join(stackPath, filename)
-			if _, err := os.Stat(composePath); err == nil {
-				stackName := entry.Name()
-				model, _ := s.serviceCache.Get(stackName)
-				state := s.evaluateStack(stackName)
+		stackName := entry.Name()
+		model, _ := s.serviceCache.Get(stackName)
+		state := s.evaluateStack(stackName)
 
-				s.logger.Debug("Discovered stack",
-					zap.String("stack", stackName),
-					zap.String("compose_file", filename),
-					zap.Bool("is_healthy", state.Healthy),
-					zap.Int("total_containers", len(model.DefaultServices)),
-					zap.Int("running_containers", state.RunningContainers))
+		s.logger.Debug("Discovered stack",
+			zap.String("stack", stackName),
+			zap.String("compose_file", files.Main),
+			zap.Bool("is_healthy", state.Healthy),
+			zap.Int("total_containers", len(model.DefaultServices)),
+			zap.Int("running_containers", state.RunningContainers))
 
-				stack := Stack{
-					Name:              stackName,
-					Path:              stackPath,
-					ComposeFile:       filename,
-					IsHealthy:         state.Healthy,
-					TotalContainers:   len(model.DefaultServices),
-					RunningContainers: state.RunningContainers,
-					HealthDetails:     healthDetailsFrom(state),
-				}
-				stacks = append(stacks, stack)
-				break
-			}
-		}
+		stacks = append(stacks, Stack{
+			Name:              stackName,
+			Path:              stackPath,
+			ComposeFile:       files.Main,
+			IsHealthy:         state.Healthy,
+			TotalContainers:   len(model.DefaultServices),
+			RunningContainers: state.RunningContainers,
+			HealthDetails:     healthDetailsFrom(state),
+		})
 	}
 
 	sort.Slice(stacks, func(i, j int) bool {
@@ -376,6 +368,11 @@ func (s *Service) CreateStack(name string) (*Stack, error) {
 	if _, err := os.Stat(stackPath); err == nil {
 		s.logger.Warn("Stack already exists", zap.String("name", name), zap.String("path", stackPath))
 		return nil, fmt.Errorf("stack '%s' already exists", name)
+	}
+
+	if err := s.commandExec.CheckProjectNameAvailable(name); err != nil {
+		s.logger.Warn("Stack name collides with an existing stack", zap.String("name", name), zap.Error(err))
+		return nil, err
 	}
 
 	if err := os.MkdirAll(stackPath, 0755); err != nil {
@@ -418,26 +415,15 @@ func (s *Service) GetStackDetails(name string) (*StackDetails, error) {
 		return nil, fmt.Errorf("stack '%s' not found", name)
 	}
 
-	composeFiles := []string{
-		"docker-compose.yml",
-		"docker-compose.yaml",
-		"compose.yml",
-		"compose.yaml",
-	}
-
-	var composeFile string
-	for _, filename := range composeFiles {
-		composePath := filepath.Join(stackPath, filename)
-		if _, err := os.Stat(composePath); err == nil {
-			composeFile = filename
-			break
-		}
-	}
-
-	if composeFile == "" {
+	files, err := docker.FindComposeFiles(stackPath)
+	if errors.Is(err, docker.ErrNoComposeFile) {
 		s.logger.Error("No compose file found in stack", zap.String("stack", name), zap.String("path", stackPath))
 		return nil, fmt.Errorf("no compose file found in stack '%s'", name)
 	}
+	if err != nil {
+		return nil, fmt.Errorf("stack '%s': %w", name, err)
+	}
+	composeFile := files.Main
 
 	s.logger.Debug("Found compose file", zap.String("stack", name), zap.String("compose_file", composeFile))
 
@@ -566,7 +552,7 @@ func (s *Service) listStackContainers(stackName string) ([]stackContainerRef, er
 func (s *Service) parseComposeServicesAndImages(stackPath, composeFile string) ([]ComposeService, error) {
 	stackName := filepath.Base(stackPath)
 
-	cmd, err := s.commandExec.ExecuteComposeCommand(stackName, "config", "--format", "json")
+	cmd, err := s.commandExec.ComposeCommand(context.Background(), stackName, "config", "--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create compose command: %w", err)
 	}
@@ -914,33 +900,21 @@ func (s *Service) isStackNetwork(networkName, stackName string) bool {
 }
 
 func (s *Service) getComposeNetworks(stackPath string) (map[string]Network, error) {
-	composeFiles := []string{
-		"docker-compose.yml",
-		"docker-compose.yaml",
-		"compose.yml",
-		"compose.yaml",
-	}
-
-	var composeFile string
-	for _, filename := range composeFiles {
-		composePath := filepath.Join(stackPath, filename)
-		if _, err := os.Stat(composePath); err == nil {
-			composeFile = filename
-			break
-		}
-	}
-
-	if composeFile == "" {
+	files, err := docker.FindComposeFiles(stackPath)
+	if errors.Is(err, docker.ErrNoComposeFile) {
 		return make(map[string]Network), nil
 	}
+	if err != nil {
+		return nil, err
+	}
 
-	return s.parseComposeNetworks(stackPath, composeFile)
+	return s.parseComposeNetworks(stackPath, files.Main)
 }
 
 func (s *Service) parseComposeNetworks(stackPath, composeFile string) (map[string]Network, error) {
 	stackName := filepath.Base(stackPath)
 
-	cmd, err := s.commandExec.ExecuteComposeCommand(stackName, "config", "--format", "json")
+	cmd, err := s.commandExec.ComposeCommand(context.Background(), stackName, "config", "--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create compose command: %w", err)
 	}
@@ -1143,33 +1117,21 @@ func (s *Service) isStackVolume(volumeName, stackName string) bool {
 }
 
 func (s *Service) getComposeVolumes(stackPath string) (map[string]Volume, error) {
-	composeFiles := []string{
-		"docker-compose.yml",
-		"docker-compose.yaml",
-		"compose.yml",
-		"compose.yaml",
-	}
-
-	var composeFile string
-	for _, filename := range composeFiles {
-		composePath := filepath.Join(stackPath, filename)
-		if _, err := os.Stat(composePath); err == nil {
-			composeFile = filename
-			break
-		}
-	}
-
-	if composeFile == "" {
+	files, err := docker.FindComposeFiles(stackPath)
+	if errors.Is(err, docker.ErrNoComposeFile) {
 		return make(map[string]Volume), nil
 	}
+	if err != nil {
+		return nil, err
+	}
 
-	return s.parseComposeVolumes(stackPath, composeFile)
+	return s.parseComposeVolumes(stackPath, files.Main)
 }
 
 func (s *Service) parseComposeVolumes(stackPath, composeFile string) (map[string]Volume, error) {
 	stackName := filepath.Base(stackPath)
 
-	cmd, err := s.commandExec.ExecuteComposeCommand(stackName, "config", "--format", "json")
+	cmd, err := s.commandExec.ComposeCommand(context.Background(), stackName, "config", "--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create compose command: %w", err)
 	}
@@ -1484,33 +1446,21 @@ func (s *Service) GetStackEnvironmentVariables(name string, unmask bool) (map[st
 }
 
 func (s *Service) getComposeEnvironment(stackPath string) (map[string][]ServiceEnvironment, error) {
-	composeFiles := []string{
-		"docker-compose.yml",
-		"docker-compose.yaml",
-		"compose.yml",
-		"compose.yaml",
-	}
-
-	var composeFile string
-	for _, filename := range composeFiles {
-		composePath := filepath.Join(stackPath, filename)
-		if _, err := os.Stat(composePath); err == nil {
-			composeFile = filename
-			break
-		}
-	}
-
-	if composeFile == "" {
+	files, err := docker.FindComposeFiles(stackPath)
+	if errors.Is(err, docker.ErrNoComposeFile) {
 		return make(map[string][]ServiceEnvironment), nil
 	}
+	if err != nil {
+		return nil, err
+	}
 
-	return s.parseComposeEnvironment(stackPath, composeFile)
+	return s.parseComposeEnvironment(stackPath, files.Main)
 }
 
 func (s *Service) parseComposeEnvironment(stackPath, composeFile string) (map[string][]ServiceEnvironment, error) {
 	stackName := filepath.Base(stackPath)
 
-	cmd, err := s.commandExec.ExecuteComposeCommand(stackName, "config", "--format", "json")
+	cmd, err := s.commandExec.ComposeCommand(context.Background(), stackName, "config", "--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create compose command: %w", err)
 	}
@@ -1792,23 +1742,7 @@ func (s *Service) GetStacksSummary(patterns []string) (*StackStatistics, error) 
 
 		stackPath := filepath.Join(s.stackLocation, stackName)
 
-		composeFiles := []string{
-			"docker-compose.yml",
-			"docker-compose.yaml",
-			"compose.yml",
-			"compose.yaml",
-		}
-
-		var hasComposeFile bool
-		for _, filename := range composeFiles {
-			composePath := filepath.Join(stackPath, filename)
-			if _, err := os.Stat(composePath); err == nil {
-				hasComposeFile = true
-				break
-			}
-		}
-
-		if !hasComposeFile {
+		if _, err := docker.FindComposeFiles(stackPath); errors.Is(err, docker.ErrNoComposeFile) {
 			continue
 		}
 

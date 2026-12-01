@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
 	"os/exec"
 	"strconv"
@@ -15,14 +16,14 @@ import (
 )
 
 type Service struct {
-	stackLocation string
-	logger        *logging.Logger
+	commandExec *docker.CommandExecutor
+	logger      *logging.Logger
 }
 
 func NewService(stackLocation string, logger *logging.Logger) *Service {
 	return &Service{
-		stackLocation: stackLocation,
-		logger:        logger.With(zap.String("component", "logs")),
+		commandExec: docker.NewCommandExecutor(stackLocation),
+		logger:      logger.With(zap.String("component", "logs")),
 	}
 }
 
@@ -49,7 +50,7 @@ func (s *Service) GetStackLogs(ctx context.Context, req LogRequest) ([]LogEntry,
 		zap.Bool("timestamps", req.Timestamps),
 	)
 
-	args := []string{"compose", "logs"}
+	args := []string{"logs"}
 	if req.Timestamps {
 		args = append(args, "--timestamps")
 	}
@@ -65,8 +66,10 @@ func (s *Service) GetStackLogs(ctx context.Context, req LogRequest) ([]LogEntry,
 		zap.Strings("docker_args", args),
 	)
 
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Dir = fmt.Sprintf("%s/%s", s.stackLocation, req.StackName)
+	cmd, err := s.commandExec.ComposeCommand(ctx, req.StackName, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get stack logs: %w", err)
+	}
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -240,10 +243,10 @@ func (s *Service) parseContainerLogOutput(output string, containerName string, i
 }
 
 func (s *Service) validateContainerInStack(ctx context.Context, stackName, containerName string) error {
-	stackDir := fmt.Sprintf("%s/%s", s.stackLocation, stackName)
-
-	cmd := exec.CommandContext(ctx, "docker", "compose", "ps", "--format", "json", "-a")
-	cmd.Dir = stackDir
+	cmd, err := s.commandExec.ComposeCommand(ctx, stackName, "ps", "--format", "json", "-a")
+	if err != nil {
+		return fmt.Errorf("failed to list stack containers: %w", err)
+	}
 
 	output, err := cmd.Output()
 	if err != nil {

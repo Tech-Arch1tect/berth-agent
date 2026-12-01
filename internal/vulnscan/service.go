@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ var ErrScannerUnavailable = errors.New("vulnerability scanning is not available:
 
 type Service struct {
 	stackLocation   string
+	commandExec     *docker.CommandExecutor
 	persistenceDir  string
 	perImageTimeout time.Duration
 	totalTimeout    time.Duration
@@ -57,6 +59,7 @@ func NewService(cfg ServiceConfig, logger *logging.Logger) (*Service, error) {
 
 	svc := &Service{
 		stackLocation:   cfg.StackLocation,
+		commandExec:     docker.NewCommandExecutor(cfg.StackLocation),
 		persistenceDir:  cfg.PersistenceDir,
 		perImageTimeout: cfg.PerImageTimeout,
 		totalTimeout:    cfg.TotalTimeout,
@@ -201,12 +204,11 @@ func (s *Service) getStackServiceImages(stackName string, serviceFilter []string
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	stackDir := filepath.Join(s.stackLocation, stackName)
-
-	args := []string{"compose", "ps", "-a", "--no-trunc", "--format", "json"}
-	args = append(args, serviceFilter...)
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Dir = stackDir
+	args := append([]string{"ps", "-a", "--no-trunc", "--format", "json"}, serviceFilter...)
+	cmd, err := s.commandExec.ComposeCommand(ctx, stackName, args...)
+	if err != nil {
+		return nil, err
+	}
 
 	output, err := cmd.Output()
 	if err != nil {

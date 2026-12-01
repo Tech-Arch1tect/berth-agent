@@ -3,10 +3,10 @@ package stack
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/tech-arch1tect/berth-agent/internal/docker"
 )
 
 type ComposeModel struct {
@@ -25,6 +26,7 @@ type ComposeModelCache struct {
 	mu            sync.RWMutex
 	models        map[string]ComposeModel
 	stackLocation string
+	commandExec   *docker.CommandExecutor
 	watcher       *fsnotify.Watcher
 	ctx           context.Context
 	cancel        context.CancelFunc
@@ -45,6 +47,7 @@ func NewComposeModelCache(stackLocation string) *ComposeModelCache {
 	cache := &ComposeModelCache{
 		models:        make(map[string]ComposeModel),
 		stackLocation: stackLocation,
+		commandExec:   docker.NewCommandExecutor(stackLocation),
 		ctx:           ctx,
 		cancel:        cancel,
 	}
@@ -122,30 +125,14 @@ func (c *ComposeModelCache) loadAllStackModels() error {
 func (c *ComposeModelCache) loadStackModel(stackName string) error {
 	stackPath := filepath.Join(c.stackLocation, stackName)
 
-	composeFiles := []string{
-		"docker-compose.yml",
-		"docker-compose.yaml",
-		"compose.yml",
-		"compose.yaml",
-	}
-
-	var hasComposeFile bool
-	for _, filename := range composeFiles {
-		composePath := filepath.Join(stackPath, filename)
-		if _, err := os.Stat(composePath); err == nil {
-			hasComposeFile = true
-			break
-		}
-	}
-
-	if !hasComposeFile {
+	if _, err := docker.FindComposeFiles(stackPath); errors.Is(err, docker.ErrNoComposeFile) {
 		c.mu.Lock()
 		delete(c.models, stackName)
 		c.mu.Unlock()
 		return nil
 	}
 
-	model, err := loadComposeModel(stackPath)
+	model, err := c.loadComposeModel(stackName)
 	if err != nil {
 		return fmt.Errorf("failed to load compose model: %w", err)
 	}
@@ -158,12 +145,14 @@ func (c *ComposeModelCache) loadStackModel(stackName string) error {
 	return nil
 }
 
-func loadComposeModel(stackPath string) (ComposeModel, error) {
+func (c *ComposeModelCache) loadComposeModel(stackName string) (ComposeModel, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "docker", "compose", "config", "--format", "json")
-	cmd.Dir = stackPath
+	cmd, err := c.commandExec.ComposeCommand(ctx, stackName, "config", "--format", "json")
+	if err != nil {
+		return ComposeModel{}, err
+	}
 
 	output, err := cmd.Output()
 	if err != nil {

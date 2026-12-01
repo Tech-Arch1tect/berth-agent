@@ -11,6 +11,7 @@ import (
 	"github.com/tech-arch1tect/berth-agent/internal/archive"
 	"github.com/tech-arch1tect/berth-agent/internal/audit"
 	"github.com/tech-arch1tect/berth-agent/internal/backup"
+	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
 	"github.com/tech-arch1tect/berth-agent/internal/sidecar"
 	"github.com/tech-arch1tect/berth-agent/internal/validation"
@@ -32,6 +33,7 @@ type backupOperationService interface {
 
 type Service struct {
 	stackLocation    string
+	commandExec      *docker.CommandExecutor
 	accessToken      string
 	operations       map[string]*Operation
 	activeOperations map[string]string
@@ -48,6 +50,7 @@ func NewService(stackLocation, accessToken string, logger *logging.Logger, audit
 	)
 	return &Service{
 		stackLocation:    stackLocation,
+		commandExec:      docker.NewCommandExecutor(stackLocation),
 		accessToken:      accessToken,
 		operations:       make(map[string]*Operation),
 		activeOperations: make(map[string]string),
@@ -229,8 +232,12 @@ func (s *Service) runComposeOperation(ctx context.Context, operation *Operation,
 		defer os.RemoveAll(tempDockerConfig)
 	}
 
-	cmd := s.buildCommand(operation.Request, stackPath)
-	cmd.Dir = stackPath
+	cmd, err := s.buildCommand(operation.StackName, operation.Request)
+	if err != nil {
+		s.updateOperationStatus(operationID, "failed", nil)
+		operation.Broadcaster.BroadcastError(fmt.Sprintf("Failed to prepare the compose command: %v", err))
+		return
+	}
 	operation.Broadcaster.Broadcast(StreamTypeStdout, "Running: "+strings.Join(cmd.Args, " "))
 
 	if tempDockerConfig != "" {
@@ -609,9 +616,8 @@ func (s *Service) createTempDockerConfigWithBroadcast(ctx context.Context, crede
 	return tempDir, nil
 }
 
-func (s *Service) buildCommand(req OperationRequest, stackPath string) *exec.Cmd {
-
-	args := []string{"compose", req.Command}
+func (s *Service) buildCommand(stackName string, req OperationRequest) (*exec.Cmd, error) {
+	args := []string{req.Command}
 
 	filteredOptions := make([]string, 0, len(req.Options))
 	for _, option := range req.Options {
@@ -627,16 +633,7 @@ func (s *Service) buildCommand(req OperationRequest, stackPath string) *exec.Cmd
 	args = append(args, filteredOptions...)
 	args = append(args, req.Services...)
 
-	cmd := exec.Command("docker", args...)
-
-	cmd.Dir = stackPath
-
-	cmd.Env = []string{
-		"PATH=/usr/local/bin:/usr/bin:/bin",
-		"HOME=/tmp",
-	}
-
-	return cmd
+	return s.commandExec.ComposeCommand(context.Background(), stackName, args...)
 }
 
 func (s *Service) handleCreateArchive(ctx context.Context, operation *Operation, stackPath string, writer archive.ProgressWriter) error {
