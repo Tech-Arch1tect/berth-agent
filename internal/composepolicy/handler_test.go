@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -75,5 +77,39 @@ func TestGrantsRoutesReportViolationsAndStoreValidGrants(t *testing.T) {
 		if recorder := callGrants(t, route, method, "..", `{}`); recorder.Code != http.StatusBadRequest {
 			t.Fatalf("%s invalid stack name: status %d", method, recorder.Code)
 		}
+	}
+}
+
+func TestGrantsListReportsEveryStackWithAComposeFile(t *testing.T) {
+	f := newFixture(t, "networks,capabilities")
+	f.writeStack(t, "app", map[string]string{"compose.yaml": "services:\n  web:\n    image: busybox\n    cap_add: [NET_ADMIN]\n"})
+	f.writeStack(t, "plain", map[string]string{"compose.yaml": "services:\n  web:\n    image: busybox\n"})
+	f.writeStack(t, "notastack", map[string]string{"readme.txt": "x"})
+	f.writeStack(t, ".hidden", map[string]string{"compose.yaml": "services:\n  web:\n    image: busybox\n"})
+	if err := os.WriteFile(filepath.Join(f.stacks, "compose.yaml"), []byte("services: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.policy.SetGrants("plain", Grants{Networks: []string{"proxy"}}); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHandler(&config.Config{StackLocation: f.stacks}, f.policy, &audit.Service{})
+
+	recorder := callGrants(t, handler.List, http.MethodGet, "", "")
+	var listing struct {
+		Ceiling []string      `json:"ceiling"`
+		Stacks  []StackStatus `json:"stacks"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &listing); err != nil || recorder.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", recorder.Code, recorder.Body.String())
+	}
+	byName := map[string]StackStatus{}
+	for _, stack := range listing.Stacks {
+		byName[stack.Name] = stack
+	}
+	if len(byName) != 2 || len(byName["app"].Violations) != 1 || len(byName["plain"].Grants.Networks) != 1 {
+		t.Fatalf("listing %s", recorder.Body.String())
+	}
+	if strings.Join(listing.Ceiling, ",") != "networks,capabilities" {
+		t.Fatalf("ceiling %v", listing.Ceiling)
 	}
 }

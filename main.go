@@ -189,6 +189,7 @@ func RegisterRoutes(
 
 	api.GET("/stacks/:stackName/compose-grants", composeGrantsHandler.Get)
 	api.PUT("/stacks/:stackName/compose-grants", composeGrantsHandler.Put)
+	api.GET("/compose-grants", composeGrantsHandler.List)
 
 	api.POST("/images/check-updates", imagesHandler.CheckImageUpdates)
 	api.GET("/images/running", imagesHandler.ListRunningContainerImages)

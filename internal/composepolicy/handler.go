@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 
 	"github.com/compose-spec/compose-go/v2/loader"
 	"github.com/labstack/echo/v4"
@@ -83,4 +84,32 @@ func (h *Handler) status(ctx context.Context, stackName string) (Status, error) 
 	}
 	files, filesErr := docker.FindComposeFiles(stackPath)
 	return h.policy.Status(ctx, stackName, loader.NormalizeProjectName(stackName), files, filesErr)
+}
+
+type StackStatus struct {
+	Name string `json:"name"`
+	Status
+}
+
+func (h *Handler) List(c echo.Context) error {
+	entries, err := os.ReadDir(h.stackLocation)
+	if err != nil {
+		return common.SendInternalError(c, "failed to read the stack location")
+	}
+	stacks := []StackStatus{}
+	for _, entry := range entries {
+		if validation.ValidateStackName(entry.Name()) != nil {
+			continue
+		}
+		stackPath := filepath.Join(h.stackLocation, entry.Name())
+		if _, err := docker.FindComposeFiles(stackPath); errors.Is(err, docker.ErrNoComposeFile) {
+			continue
+		}
+		status, err := h.status(c.Request().Context(), entry.Name())
+		if err != nil {
+			status = Status{Violations: []Violation{}, LoadError: err.Error()}
+		}
+		stacks = append(stacks, StackStatus{Name: entry.Name(), Status: status})
+	}
+	return common.SendSuccess(c, map[string]any{"ceiling": ceilingList(h.policy.ceiling), "stacks": stacks})
 }
