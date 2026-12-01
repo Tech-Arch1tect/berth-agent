@@ -32,11 +32,8 @@ func (l stackOnlyLoader) Load(_ context.Context, reference string) (string, erro
 		path = filepath.Join(l.stackPath, path)
 	}
 	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", fmt.Errorf("%q cannot be resolved inside the stack", reference)
-	}
-	if !within(resolved, l.stackPath) {
-		return "", fmt.Errorf("%q is outside the stack; include and extends may only use files inside the stack", reference)
+	if err != nil || !within(resolved, l.stackPath) {
+		return "", fmt.Errorf("%q must be a file inside the stack; include and extends may only use files inside the stack", reference)
 	}
 	*l.read = append(*l.read, resolved)
 	return resolved, nil
@@ -91,4 +88,21 @@ func loadProject(ctx context.Context, stackPath, projectName string, files docke
 	}
 	project, err := options.LoadProject(ctx)
 	return project, read, err
+}
+
+func ParseStackContent(ctx context.Context, stackPath, fileName, content string) error {
+	var read []string
+	details := types.ConfigDetails{
+		WorkingDir:  stackPath,
+		ConfigFiles: []types.ConfigFile{{Filename: fileName, Content: []byte(content)}},
+		Environment: types.Mapping{},
+	}
+	_, err := loader.LoadWithContext(ctx, details, func(o *loader.Options) {
+		o.SetProjectName(loader.NormalizeProjectName(filepath.Base(stackPath)), true)
+		o.Profiles = []string{"*"}
+		o.SkipResolveEnvironment = true
+		o.SkipResolveLabels = true
+		o.ResourceLoaders = []loader.ResourceLoader{stackOnlyLoader{stackPath: stackPath, read: &read}}
+	})
+	return err
 }

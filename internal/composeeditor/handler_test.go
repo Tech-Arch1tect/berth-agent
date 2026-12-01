@@ -134,3 +134,72 @@ func TestRejectedComposeChangesAnswerUnprocessableWithoutHostPaths(t *testing.T)
 		t.Fatalf("a rejected change rewrote the compose file: %q %v", written, err)
 	}
 }
+
+func TestComposeValidationNeverReadsFilesOutsideTheStack(t *testing.T) {
+	handler, stacks := composeHandlerForTest(t)
+	stack := filepath.Join(stacks, "demo")
+	other := filepath.Join(stacks, "other")
+	for _, dir := range []string{stack, other} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(other, "compose.yml"), []byte("services:\n  db:\n    image: busybox\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stack, "extra.yml"), []byte("services:\n  extra:\n    image: busybox\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	preview := `{"changes":{"service_changes":{"app":{"image":"busybox:2"}}},"preview":true}`
+	withInclude := func(target string) string {
+		return "include:\n  - " + target + "\nservices:\n  app:\n    image: busybox\n"
+	}
+
+	refusals := map[string]string{}
+	for _, target := range []string{"../other/compose.yml", "../missing.yml", filepath.Join(other, "compose.yml"), "/nonexistent/compose.yml", "https://example.com/compose.yml"} {
+		if err := os.WriteFile(filepath.Join(stack, "compose.yml"), []byte(withInclude(target)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		recorder := callCompose(t, handler.UpdateCompose, http.MethodPatch, "demo", preview)
+		body := strings.ReplaceAll(recorder.Body.String(), target, "<target>")
+		if recorder.Code != http.StatusUnprocessableEntity || strings.Contains(body, stacks) {
+			t.Fatalf("include %s: status %d body %s", target, recorder.Code, recorder.Body.String())
+		}
+		refusals[target] = body
+	}
+	if refusals["../other/compose.yml"] != refusals["../missing.yml"] || refusals[filepath.Join(other, "compose.yml")] != refusals["/nonexistent/compose.yml"] {
+		t.Fatalf("refusals tell existing and missing files apart: %v", refusals)
+	}
+
+	if err := os.WriteFile(filepath.Join(stack, "compose.yml"), []byte(withInclude("extra.yml")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if recorder := callCompose(t, handler.UpdateCompose, http.MethodPatch, "demo", preview); recorder.Code != http.StatusOK {
+		t.Fatalf("include inside the stack: status %d body %s", recorder.Code, recorder.Body.String())
+	}
+	entries, err := os.ReadDir(stack)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("validation left files in the stack: %v %v", entries, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(other, ".env"), []byte("TOKEN=x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"env_file", "label_file"} {
+		answers := map[string]string{}
+		for _, target := range []string{"../other/.env", "../other/missing.env"} {
+			content := "services:\n  app:\n    image: busybox\n    " + key + ": [" + target + "]\n"
+			if err := os.WriteFile(filepath.Join(stack, "compose.yml"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			recorder := callCompose(t, handler.UpdateCompose, http.MethodPatch, "demo", preview)
+			answers[target] = strings.ReplaceAll(recorder.Body.String(), target, "<target>")
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("%s %s: status %d body %s", key, target, recorder.Code, recorder.Body.String())
+			}
+		}
+		if answers["../other/.env"] != answers["../other/missing.env"] {
+			t.Fatalf("%s answers tell existing and missing files apart: %v", key, answers)
+		}
+	}
+}
