@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/cli"
@@ -66,8 +67,10 @@ func findSingleFile(stackPath string, names []string) (string, error) {
 	}
 }
 
+var containerStartingCommands = []string{"up", "create", "start", "restart", "run"}
+
 type ComposePolicy interface {
-	CheckCompose(ctx context.Context, stackName, projectName string, files ComposeFiles) error
+	CheckCompose(ctx context.Context, stackName, projectName string, files ComposeFiles, startsContainers bool) error
 }
 
 type CommandExecutor struct {
@@ -98,7 +101,8 @@ func (e *CommandExecutor) ComposeCommand(ctx context.Context, stackName string, 
 	if e.policy == nil {
 		return nil, fmt.Errorf("%w: no compose policy is configured", ErrComposePolicy)
 	}
-	if err := e.policy.CheckCompose(ctx, stackName, project, files); err != nil {
+	startsContainers := len(args) > 0 && slices.Contains(containerStartingCommands, args[0])
+	if err := e.policy.CheckCompose(ctx, stackName, project, files, startsContainers); err != nil {
 		return nil, err
 	}
 

@@ -532,8 +532,11 @@ func (s *Service) precheckSources(ctx context.Context, image string, run *Run) e
 		}
 	}
 
-	types, err := s.probeHostPaths(ctx, image, run.StackName, run.ID, hostPaths)
+	types, err := s.dockerClient.ProbeHostPaths(ctx, image, s.helperLabels(run.StackName, run.ID), hostPaths)
 	if err != nil {
+		return err
+	}
+	if err := s.verifySourcesOnHost(ctx, run.StackName, run.Components); err != nil {
 		return err
 	}
 

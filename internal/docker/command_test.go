@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,8 +16,8 @@ type stubPolicy struct {
 	checked []string
 }
 
-func (p *stubPolicy) CheckCompose(_ context.Context, stackName, projectName string, files ComposeFiles) error {
-	p.checked = append(p.checked, stackName+"|"+projectName+"|"+files.Main+"|"+files.Override)
+func (p *stubPolicy) CheckCompose(_ context.Context, stackName, projectName string, files ComposeFiles, startsContainers bool) error {
+	p.checked = append(p.checked, fmt.Sprintf("%s|%s|%s|%s|%t", stackName, projectName, files.Main, files.Override, startsContainers))
 	return p.err
 }
 
@@ -182,7 +183,7 @@ func TestComposeCommandRunsNothingThePolicyRefuses(t *testing.T) {
 	if cmd != nil || !errors.Is(err, ErrComposePolicy) || !ComposeUnusable(err) {
 		t.Fatalf("expected the policy refusal and no command, got %v, %v", cmd, err)
 	}
-	if want := []string{"My.App|myapp|compose.yaml|compose.override.yml"}; !slices.Equal(policy.checked, want) {
+	if want := []string{"My.App|myapp|compose.yaml|compose.override.yml|false"}; !slices.Equal(policy.checked, want) {
 		t.Fatalf("policy checked %q, want %q", policy.checked, want)
 	}
 }
@@ -193,5 +194,22 @@ func TestComposeCommandRefusesWithoutAPolicy(t *testing.T) {
 
 	if _, err := NewCommandExecutor(stackLocation, nil).ComposeCommand(t.Context(), "app", "ps"); !errors.Is(err, ErrComposePolicy) {
 		t.Fatalf("expected a refusal without a policy, got %v", err)
+	}
+}
+
+func TestComposeCommandTellsThePolicyWhichCommandsStartContainers(t *testing.T) {
+	stackLocation := t.TempDir()
+	makeStack(t, stackLocation, "app", "compose.yaml")
+	policy := &stubPolicy{}
+	executor := NewCommandExecutor(stackLocation, policy)
+
+	for _, command := range []string{"up", "restart", "config", "down"} {
+		if _, err := executor.ComposeCommand(t.Context(), "app", command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"app|app|compose.yaml||true", "app|app|compose.yaml||true", "app|app|compose.yaml||false", "app|app|compose.yaml||false"}
+	if !slices.Equal(policy.checked, want) {
+		t.Fatalf("policy checked %q, want %q", policy.checked, want)
 	}
 }

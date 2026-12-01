@@ -21,6 +21,7 @@ type Violation struct {
 	Key     string `json:"key"`
 	Value   string `json:"value"`
 	Grant   string `json:"grant,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 func (v Violation) String() string {
@@ -28,10 +29,14 @@ func (v Violation) String() string {
 	if v.Service != "" {
 		subject = "service " + v.Service + ": " + v.Key
 	}
-	if v.Grant == "" {
+	switch {
+	case v.Reason != "":
+		return fmt.Sprintf("%s %q is not allowed: %s", subject, v.Value, v.Reason)
+	case v.Grant == "":
 		return fmt.Sprintf("%s %q is not allowed", subject, v.Value)
+	default:
+		return fmt.Sprintf("%s %q needs the %s grant", subject, v.Value, v.Grant)
 	}
-	return fmt.Sprintf("%s %q needs the %s grant", subject, v.Value, v.Grant)
 }
 
 type ViolationsError struct {
@@ -50,6 +55,17 @@ func (e *ViolationsError) Unwrap() error {
 	return docker.ErrComposePolicy
 }
 
+type checkedPath struct {
+	service string
+	key     string
+	path    string
+}
+
+type hostSource struct {
+	checkedPath
+	root string
+}
+
 type Evaluator struct {
 	stackPath       string
 	ownSecrets      string
@@ -59,6 +75,9 @@ type Evaluator struct {
 	exempt          bool
 	violations      []Violation
 	alreadyReported map[Violation]bool
+	checked         []checkedPath
+	writable        []string
+	hostSources     []hostSource
 }
 
 func (e *Evaluator) Err() error {
@@ -76,7 +95,14 @@ func (e *Evaluator) Violations() []Violation {
 }
 
 func (e *Evaluator) report(service, key, value, grant string) {
-	violation := Violation{Service: service, Key: key, Value: value, Grant: grant}
+	e.add(Violation{Service: service, Key: key, Value: value, Grant: grant})
+}
+
+func (e *Evaluator) reportReason(service, key, value, reason string) {
+	e.add(Violation{Service: service, Key: key, Value: value, Reason: reason})
+}
+
+func (e *Evaluator) add(violation Violation) {
 	if e.alreadyReported[violation] {
 		return
 	}
@@ -97,6 +123,11 @@ func (e *Evaluator) HostPath(service, key, path string, write bool) {
 		}
 		path = resolved
 	}
+	use := checkedPath{service: service, key: key, path: path}
+	e.checked = append(e.checked, use)
+	if write {
+		e.writable = append(e.writable, path)
+	}
 	if within(path, e.stackPath) || within(path, e.ownSecrets) {
 		return
 	}
@@ -107,7 +138,9 @@ func (e *Evaluator) HostPath(service, key, path string, write bool) {
 	if slices.Contains(dockerSocketPaths, path) {
 		if !e.grants.DockerSocket {
 			e.report(service, key, path, KindDockerSocket)
+			return
 		}
+		e.hostSources = append(e.hostSources, hostSource{checkedPath: use, root: path})
 		return
 	}
 	for _, socket := range dockerSocketPaths {
@@ -117,6 +150,7 @@ func (e *Evaluator) HostPath(service, key, path string, write bool) {
 	}
 	for _, grant := range e.grants.HostPaths {
 		if within(path, grant.Path) && (!write || !grant.ReadOnly) {
+			e.hostSources = append(e.hostSources, hostSource{checkedPath: use, root: grant.Path})
 			return
 		}
 	}
@@ -130,8 +164,26 @@ func (e *Evaluator) Volume(key, name, driver string, options map[string]string) 
 	if driver != "" && driver != "local" {
 		e.privileged("", key+".driver", driver)
 	}
+	e.VolumeDevice(key, options)
+}
+
+func (e *Evaluator) VolumeDevice(key string, options map[string]string) {
 	if device := options["device"]; device != "" && !slices.Contains(networkFilesystemTypes, options["type"]) {
 		e.HostPath("", key+".driver_opts.device", device, true)
+	}
+}
+
+func (e *Evaluator) readByCompose(path string) {
+	e.checked = append(e.checked, checkedPath{key: "compose file", path: path})
+}
+
+func (e *Evaluator) checkNesting() {
+	for _, use := range e.checked {
+		for _, writable := range e.writable {
+			if use.path != writable && within(use.path, writable) {
+				e.reportReason(use.service, use.key, use.path, fmt.Sprintf("it lies beneath the writable bind %q, so a container could replace it", writable))
+			}
+		}
 	}
 }
 
@@ -168,6 +220,7 @@ func (e *Evaluator) checkProject(project *types.Project) {
 	for _, name := range sortedKeys(project.Services) {
 		e.service(name, project.Services[name])
 	}
+	e.checkNesting()
 }
 
 func (e *Evaluator) network(service, key string, network types.NetworkConfig) {

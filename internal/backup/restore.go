@@ -86,7 +86,7 @@ func (s *Service) restoreBackup(ctx context.Context, stackName, stackPath string
 		return err
 	}
 
-	if err := s.checkRestorePolicy(stackName, identity.ProjectName, components); err != nil {
+	if err := s.checkRestorePolicy(ctx, stackName, identity.ProjectName, components); err != nil {
 		return err
 	}
 
@@ -131,6 +131,9 @@ func (s *Service) restoreBackup(ctx context.Context, stackName, stackPath string
 	}
 
 	if len(stopped) > 0 {
+		if err := s.checkBeforeRestart(ctx, stackName, stackPath, identity.ProjectName); err != nil {
+			return fmt.Errorf("the restore completed, but the stack was left stopped because its compose configuration is refused: %w", err)
+		}
 		if err := s.startContainers(ctx, stopped, writer); err != nil {
 			writer.WriteStderr(fmt.Sprintf("Failed to start the stack after restore: %v", err))
 		}
@@ -681,7 +684,7 @@ restic dump "$1" "$2" > "$3"`
 	return nil
 }
 
-func (s *Service) checkRestorePolicy(stackName, projectName string, components []Component) error {
+func (s *Service) checkRestorePolicy(ctx context.Context, stackName, projectName string, components []Component) error {
 	evaluator, err := s.policy.Evaluator(stackName, projectName)
 	if err != nil {
 		return err
@@ -706,5 +709,30 @@ func (s *Service) checkRestorePolicy(stackName, projectName string, components [
 			evaluator.Forbidden(key, string(component.Kind))
 		}
 	}
-	return evaluator.Err()
+	return s.policy.VerifyOnHost(ctx, evaluator)
+}
+
+func (s *Service) verifySourcesOnHost(ctx context.Context, stackName string, components []Component) error {
+	evaluator, err := s.policy.Evaluator(stackName, "")
+	if err != nil {
+		return err
+	}
+	for _, component := range components {
+		key := "backup " + component.ID
+		if component.Kind == KindBindMount {
+			evaluator.HostPath("", key, component.SourcePath, false)
+		}
+		if component.VolumeDef != nil {
+			evaluator.VolumeDevice(key, component.VolumeDef.DriverOpts)
+		}
+	}
+	return s.policy.VerifyOnHost(ctx, evaluator)
+}
+
+func (s *Service) checkBeforeRestart(ctx context.Context, stackName, stackPath, projectName string) error {
+	files, err := docker.FindComposeFiles(stackPath)
+	if err != nil {
+		return err
+	}
+	return s.policy.CheckCompose(ctx, stackName, projectName, files, true)
 }

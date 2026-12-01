@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 var ErrGrantsUnreadable = errors.New("the stack's compose grants file cannot be read")
@@ -33,6 +34,29 @@ func (s store) load(stackName string) (Grants, error) {
 		return Grants{}, fmt.Errorf("%w: %v", ErrGrantsUnreadable, err)
 	}
 	return grants, nil
+}
+
+func (s store) others(stackName string) (map[string]Grants, error) {
+	entries, err := os.ReadDir(s.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]Grants{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrGrantsUnreadable, err)
+	}
+	others := make(map[string]Grants)
+	for _, entry := range entries {
+		name, isGrants := strings.CutSuffix(entry.Name(), ".json")
+		if !isGrants || strings.HasPrefix(name, ".") || name == stackName {
+			continue
+		}
+		grants, err := s.load(name)
+		if err != nil {
+			return nil, fmt.Errorf("stack %q: %w", name, err)
+		}
+		others[name] = grants
+	}
+	return others, nil
 }
 
 func (s store) save(stackName string, grants Grants) error {

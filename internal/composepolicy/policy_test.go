@@ -42,7 +42,7 @@ func newFixture(t *testing.T, ceiling string) *fixture {
 		BackupLocation:    f.backups,
 		ComposeGrantsDir:  f.grants,
 		ComposeGrantTypes: ceiling,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func (f *fixture) check(t *testing.T, stack string) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return f.policy.CheckCompose(t.Context(), stack, loader.NormalizeProjectName(stack), files)
+	return f.policy.CheckCompose(t.Context(), stack, loader.NormalizeProjectName(stack), files, false)
 }
 
 func violationsOf(t *testing.T, err error) []Violation {

@@ -16,6 +16,7 @@ import (
 
 type stackOnlyLoader struct {
 	stackPath string
+	read      *[]string
 }
 
 func (l stackOnlyLoader) Accept(string) bool {
@@ -37,6 +38,7 @@ func (l stackOnlyLoader) Load(_ context.Context, reference string) (string, erro
 	if !within(resolved, l.stackPath) {
 		return "", fmt.Errorf("%q is outside the stack; include and extends may only use files inside the stack", reference)
 	}
+	*l.read = append(*l.read, resolved)
 	return resolved, nil
 }
 
@@ -48,14 +50,14 @@ func isRemoteReference(reference string) bool {
 	return strings.Contains(reference, "://") || strings.HasPrefix(reference, "git@") || strings.HasPrefix(reference, "github.com/")
 }
 
-func loadProject(ctx context.Context, stackPath, projectName string, files docker.ComposeFiles) (*types.Project, error) {
+func loadProject(ctx context.Context, stackPath, projectName string, files docker.ComposeFiles) (*types.Project, []string, error) {
 	names := []string{files.Main}
 	if files.Override != "" {
 		names = append(names, files.Override)
 	}
 	names = append(names, ".env")
 
-	var paths []string
+	var paths, read []string
 	for _, name := range names {
 		path := filepath.Join(stackPath, name)
 		resolved, err := filepath.EvalSymlinks(path)
@@ -63,8 +65,9 @@ func loadProject(ctx context.Context, stackPath, projectName string, files docke
 			continue
 		}
 		if err != nil || !within(resolved, stackPath) {
-			return nil, fmt.Errorf("%s must be a file inside the stack", name)
+			return nil, nil, fmt.Errorf("%s must be a file inside the stack", name)
 		}
+		read = append(read, resolved)
 		if name != ".env" {
 			paths = append(paths, path)
 		}
@@ -80,11 +83,12 @@ func loadProject(ctx context.Context, stackPath, projectName string, files docke
 		cli.WithoutEnvironmentResolution,
 		cli.WithoutLabelsResolution,
 		cli.WithLoadOptions(func(o *loader.Options) {
-			o.ResourceLoaders = append([]loader.ResourceLoader{stackOnlyLoader{stackPath: stackPath}}, o.ResourceLoaders...)
+			o.ResourceLoaders = append([]loader.ResourceLoader{stackOnlyLoader{stackPath: stackPath, read: &read}}, o.ResourceLoaders...)
 		}),
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return options.LoadProject(ctx)
+	project, err := options.LoadProject(ctx)
+	return project, read, err
 }

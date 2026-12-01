@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,23 +15,8 @@ import (
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 )
 
-const helperHostProbeRoot = "/berth-backup/host"
-
 func (s *Service) helperImage(ctx context.Context) (string, error) {
-	if s.cfg.BackupHelperImage != "" {
-		return s.cfg.BackupHelperImage, nil
-	}
-
-	hostname, err := os.Hostname()
-	if err != nil {
-		return "", fmt.Errorf("could not read the agent's hostname to discover its container image: %w; set BACKUP_HELPER_IMAGE explicitly", err)
-	}
-
-	info, err := s.dockerClient.ContainerInspect(ctx, hostname)
-	if err != nil {
-		return "", fmt.Errorf("could not inspect the agent's own container %q to discover its image: %w; set BACKUP_HELPER_IMAGE explicitly", hostname, err)
-	}
-	return info.Image, nil
+	return s.dockerClient.HelperImage(ctx, s.cfg.BackupHelperImage)
 }
 
 func (s *Service) repoHostPath(stackName string) string {
@@ -150,62 +134,6 @@ func mountsForRepository(mounts []mount.Mount, spec *S3Repository) []mount.Mount
 		kept = append(kept, m)
 	}
 	return kept
-}
-
-type hostPathProbe struct {
-	Type     string
-	Resolved string
-}
-
-func (s *Service) probeHostPaths(ctx context.Context, image, stackName, runID string, paths []string) (map[string]hostPathProbe, error) {
-	if len(paths) == 0 {
-		return map[string]hostPathProbe{}, nil
-	}
-
-	script := `for p in "$@"; do
-  fp="` + helperHostProbeRoot + `$p"
-  if [ ! -e "$fp" ]; then t=missing
-  elif [ -f "$fp" ]; then t=file
-  elif [ -d "$fp" ]; then t=dir
-  else t=other; fi
-  rp=$(chroot "` + helperHostProbeRoot + `" readlink -f "$p" 2>/dev/null || true)
-  printf 'BERTH_NODE\n%s\n%s\n%s\n' "$p" "$t" "$rp"
-done`
-
-	spec := docker.ContainerRunSpec{
-		Image:      image,
-		Entrypoint: append([]string{"/bin/sh", "-c", script, "sh"}, paths...),
-		Env:        []string{},
-		Mounts: []mount.Mount{
-			{Type: mount.TypeBind, Source: "/", Target: helperHostProbeRoot, ReadOnly: true},
-		},
-		Labels: s.helperLabels(stackName, runID),
-	}
-
-	var buffer bytes.Buffer
-	exitCode, err := s.dockerClient.RunContainer(ctx, spec, &buffer, &buffer)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check the backup source paths on the host: %w", err)
-	}
-	if exitCode != 0 {
-		return nil, fmt.Errorf("host path check failed with exit code %d: %s", exitCode, strings.TrimSpace(buffer.String()))
-	}
-
-	return parseHostPathTypes(buffer.String()), nil
-}
-
-func parseHostPathTypes(output string) map[string]hostPathProbe {
-	probes := map[string]hostPathProbe{}
-	lines := strings.Split(output, "\n")
-	for i := 0; i < len(lines); i++ {
-		if lines[i] != "BERTH_NODE" || i+3 >= len(lines) {
-			continue
-		}
-		path, kind, resolved := lines[i+1], lines[i+2], lines[i+3]
-		probes[path] = hostPathProbe{Type: kind, Resolved: resolved}
-		i += 3
-	}
-	return probes
 }
 
 func commandEcho(name string, args []string) string {
