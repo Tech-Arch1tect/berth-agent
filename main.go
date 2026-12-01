@@ -8,6 +8,7 @@ import (
 	"github.com/tech-arch1tect/berth-agent/internal/auth"
 	"github.com/tech-arch1tect/berth-agent/internal/backup"
 	"github.com/tech-arch1tect/berth-agent/internal/composeeditor"
+	"github.com/tech-arch1tect/berth-agent/internal/composepolicy"
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/files"
 	"github.com/tech-arch1tect/berth-agent/internal/grypescanner"
@@ -74,6 +75,7 @@ func runAgent() {
 		composeeditor.Module,
 		vulnscan.Module,
 		secrets.Module,
+		composepolicy.Module,
 		fx.Provide(NewEcho),
 		fx.Provide(NewWebSocketHandler),
 		fx.Invoke(RegisterRoutes),
@@ -123,6 +125,7 @@ func RegisterRoutes(
 	vulnscanHandler *vulnscan.Handler,
 	backupHandler *backup.Handler,
 	secretsHandler *secrets.Handler,
+	composeGrantsHandler *composepolicy.Handler,
 	logger *logging.Logger,
 ) {
 	verifier, responder, err := agentsign.LoadMaterial(ssl.CertDir)
@@ -183,6 +186,9 @@ func RegisterRoutes(
 	api.PUT("/stacks/:stackName/secrets/:secretName", secretsHandler.Set)
 	api.POST("/stacks/:stackName/secrets/:secretName/generate", secretsHandler.Generate)
 	api.DELETE("/stacks/:stackName/secrets/:secretName", secretsHandler.Delete)
+
+	api.GET("/stacks/:stackName/compose-grants", composeGrantsHandler.Get)
+	api.PUT("/stacks/:stackName/compose-grants", composeGrantsHandler.Put)
 
 	api.POST("/images/check-updates", imagesHandler.CheckImageUpdates)
 	api.GET("/images/running", imagesHandler.ListRunningContainerImages)

@@ -2,6 +2,7 @@ package vulnscan
 
 import (
 	"github.com/tech-arch1tect/berth-agent/config"
+	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
 	"time"
 
@@ -9,7 +10,7 @@ import (
 	"go.uber.org/zap"
 )
 
-func NewServiceFromConfig(cfg *config.Config, logger *logging.Logger) (*Service, error) {
+func NewServiceFromConfig(cfg *config.Config, commandExec *docker.CommandExecutor, logger *logging.Logger) (*Service, error) {
 	svcConfig := ServiceConfig{
 		StackLocation:     cfg.StackLocation,
 		PersistenceDir:    cfg.VulnscanPersistenceDir,
@@ -17,6 +18,7 @@ func NewServiceFromConfig(cfg *config.Config, logger *logging.Logger) (*Service,
 		TotalTimeout:      30 * time.Minute,
 		GrypeScannerURL:   cfg.GrypeScannerURL,
 		GrypeScannerToken: cfg.GrypeScannerToken,
+		CommandExec:       commandExec,
 	}
 
 	return NewService(svcConfig, logger.With(zap.String("service", "vulnscan")))

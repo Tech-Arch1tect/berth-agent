@@ -44,13 +44,13 @@ type Service struct {
 	auditService     *audit.Service
 }
 
-func NewService(stackLocation, accessToken string, logger *logging.Logger, auditService *audit.Service, backupService backupOperationService) *Service {
+func NewService(stackLocation, accessToken string, commandExec *docker.CommandExecutor, logger *logging.Logger, auditService *audit.Service, backupService backupOperationService) *Service {
 	logger.Debug("operations service initialized",
 		zap.String("stack_location", stackLocation),
 	)
 	return &Service{
 		stackLocation:    stackLocation,
-		commandExec:      docker.NewCommandExecutor(stackLocation),
+		commandExec:      commandExec,
 		accessToken:      accessToken,
 		operations:       make(map[string]*Operation),
 		activeOperations: make(map[string]string),

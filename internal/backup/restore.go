@@ -86,6 +86,10 @@ func (s *Service) restoreBackup(ctx context.Context, stackName, stackPath string
 		return err
 	}
 
+	if err := s.checkRestorePolicy(stackName, identity.ProjectName, components); err != nil {
+		return err
+	}
+
 	orderComponentsForRestore(components)
 
 	volumesToCreate, err := s.validateRestoreTargets(ctx, stackName, stackPath, components)
@@ -675,4 +679,32 @@ restic dump "$1" "$2" > "$3"`
 
 	writer.WriteStdout(fmt.Sprintf("%s: restored file %s", component.ID, fileName))
 	return nil
+}
+
+func (s *Service) checkRestorePolicy(stackName, projectName string, components []Component) error {
+	evaluator, err := s.policy.Evaluator(stackName, projectName)
+	if err != nil {
+		return err
+	}
+	for _, component := range components {
+		key := "restore " + component.ID
+		switch component.Kind {
+		case KindStackDirectory:
+			evaluator.StackDirectory(key, component.SourcePath)
+		case KindSecrets:
+			evaluator.SecretsDirectory(key, component.SourcePath)
+		case KindBindMount:
+			evaluator.HostPath("", key, component.SourcePath, true)
+		case KindVolume:
+			definition := VolumeDefinition{}
+			if component.VolumeDef != nil {
+				definition = *component.VolumeDef
+			}
+			evaluator.Volume(key, component.VolumeName, definition.Driver, definition.DriverOpts)
+		case KindAnonymousVolume:
+		default:
+			evaluator.Forbidden(key, string(component.Kind))
+		}
+	}
+	return evaluator.Err()
 }

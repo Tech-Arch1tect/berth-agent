@@ -26,6 +26,8 @@ const (
 	EventStackGetImages     = "stack.get_images"
 	EventStackGetCompose    = "stack.get_compose"
 	EventStackUpdateCompose = "stack.update_compose"
+
+	EventStackSetComposeGrants = "stack.set_compose_grants"
 )
 
 const (
@@ -79,7 +81,7 @@ func GetEventCategory(eventType string) string {
 
 	case EventStackList, EventStackCreate, EventStackGetDetails, EventStackGetSummary,
 		EventStackGetEnvVars, EventStackGetNetworks, EventStackGetVolumes,
-		EventStackGetImages, EventStackGetCompose, EventStackUpdateCompose:
+		EventStackGetImages, EventStackGetCompose, EventStackUpdateCompose, EventStackSetComposeGrants:
 		return "stack"
 
 	case EventOperationStarted, EventOperationCompleted, EventOperationFailed, EventOperationStreamed:
@@ -112,7 +114,7 @@ func GetEventSeverity(eventType string) string {
 	switch eventType {
 
 	case EventFileDelete, EventMaintenancePrune, EventMaintenanceDeleteResource,
-		EventSecretSet, EventSecretGenerate, EventSecretDelete:
+		EventSecretSet, EventSecretGenerate, EventSecretDelete, EventStackSetComposeGrants:
 		return "critical"
 
 	case EventFileWrite, EventFileRename, EventFileCopy, EventFileChmod, EventFileChown,

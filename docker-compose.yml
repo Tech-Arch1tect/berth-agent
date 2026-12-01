@@ -23,6 +23,7 @@ services:
       - ./logs/agent/:/var/log/berth-agent/
       - ./data/scans/:/var/lib/berth-agent/scans/
       - ./data/backups/:/var/lib/berth-agent/backups/
+      - ./data/grants/:/var/lib/berth-agent/grants/
     depends_on:
       - berth-grype-scanner
 

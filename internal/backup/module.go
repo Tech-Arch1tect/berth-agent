@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/tech-arch1tect/berth-agent/config"
+	"github.com/tech-arch1tect/berth-agent/internal/composepolicy"
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
 	"github.com/tech-arch1tect/berth-agent/internal/stack"
@@ -17,8 +18,8 @@ var Module = fx.Options(
 	fx.Invoke(RunStartupHygiene),
 )
 
-func NewServiceWithConfig(cfg *config.Config, logger *logging.Logger, dockerClient *docker.Client, stacks *stack.Service) (*Service, error) {
-	return NewService(cfg, logger, dockerClient, docker.NewCommandExecutor(cfg.StackLocation), stacks)
+func NewServiceWithConfig(cfg *config.Config, logger *logging.Logger, dockerClient *docker.Client, commandExec *docker.CommandExecutor, policy *composepolicy.Policy, stacks *stack.Service) (*Service, error) {
+	return NewService(cfg, logger, dockerClient, commandExec, policy, stacks)
 }
 
 func RunStartupHygiene(lc fx.Lifecycle, service *Service) {

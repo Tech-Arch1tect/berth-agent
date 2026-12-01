@@ -286,12 +286,12 @@ type Service struct {
 	logger        *logging.Logger
 }
 
-func NewService(cfg *config.Config, dockerClient *docker.Client, logger *logging.Logger) *Service {
-	cache := NewComposeModelCache(cfg.StackLocation)
+func NewService(cfg *config.Config, dockerClient *docker.Client, commandExec *docker.CommandExecutor, logger *logging.Logger) *Service {
+	cache := NewComposeModelCache(cfg.StackLocation, commandExec)
 
 	service := &Service{
 		stackLocation: cfg.StackLocation,
-		commandExec:   docker.NewCommandExecutor(cfg.StackLocation),
+		commandExec:   commandExec,
 		dockerClient:  dockerClient,
 		serviceCache:  cache,
 		logger:        logger.With(zap.String("component", "stack")),

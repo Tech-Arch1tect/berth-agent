@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,20 @@ import (
 	"strings"
 	"testing"
 )
+
+type stubPolicy struct {
+	err     error
+	checked []string
+}
+
+func (p *stubPolicy) CheckCompose(_ context.Context, stackName, projectName string, files ComposeFiles) error {
+	p.checked = append(p.checked, stackName+"|"+projectName+"|"+files.Main+"|"+files.Override)
+	return p.err
+}
+
+func allowingExecutor(stackLocation string) *CommandExecutor {
+	return NewCommandExecutor(stackLocation, &stubPolicy{})
+}
 
 func makeStack(t *testing.T, stackLocation, name string, files ...string) string {
 	t.Helper()
@@ -62,7 +77,7 @@ func TestComposeCommandPinsProjectAndFiles(t *testing.T) {
 	stackLocation := t.TempDir()
 	stackPath := makeStack(t, stackLocation, "My.App", "compose.yaml", "compose.override.yml")
 
-	cmd, err := NewCommandExecutor(stackLocation).ComposeCommand(t.Context(), "My.App", "down")
+	cmd, err := allowingExecutor(stackLocation).ComposeCommand(t.Context(), "My.App", "down")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -81,7 +96,7 @@ func TestComposeCommandDoesNotInheritAgentEnvironment(t *testing.T) {
 	stackLocation := t.TempDir()
 	makeStack(t, stackLocation, "app", "compose.yaml")
 
-	cmd, err := NewCommandExecutor(stackLocation).ComposeCommand(t.Context(), "app", "config")
+	cmd, err := allowingExecutor(stackLocation).ComposeCommand(t.Context(), "app", "config")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -101,7 +116,7 @@ func TestComposeCommandRefusesStacksSharingAProject(t *testing.T) {
 	makeStack(t, stackLocation, "a.b", "compose.yaml")
 	makeStack(t, stackLocation, "ab", "compose.yaml")
 	makeStack(t, stackLocation, "other", "compose.yaml")
-	executor := NewCommandExecutor(stackLocation)
+	executor := allowingExecutor(stackLocation)
 
 	for _, stackName := range []string{"a.b", "ab"} {
 		if _, err := executor.ComposeCommand(t.Context(), stackName, "down"); !errors.Is(err, ErrProjectNameCollision) {
@@ -116,7 +131,7 @@ func TestComposeCommandRefusesStacksSharingAProject(t *testing.T) {
 func TestCheckProjectNameAvailable(t *testing.T) {
 	stackLocation := t.TempDir()
 	makeStack(t, stackLocation, "web", "compose.yaml")
-	executor := NewCommandExecutor(stackLocation)
+	executor := allowingExecutor(stackLocation)
 
 	if err := executor.CheckProjectNameAvailable("Web"); !errors.Is(err, ErrProjectNameCollision) {
 		t.Fatalf("expected a new stack named Web to collide with web, got %v", err)
@@ -133,7 +148,7 @@ func TestComposeCommandRefusesStackWithoutComposeFile(t *testing.T) {
 	}
 	makeStack(t, stackLocation, "empty")
 
-	if _, err := NewCommandExecutor(stackLocation).ComposeCommand(t.Context(), "empty", "up"); !errors.Is(err, ErrNoComposeFile) {
+	if _, err := allowingExecutor(stackLocation).ComposeCommand(t.Context(), "empty", "up"); !errors.Is(err, ErrNoComposeFile) {
 		t.Fatalf("expected the empty stack to be refused instead of using a parent compose file, got %v", err)
 	}
 }
@@ -148,11 +163,35 @@ func TestComposeConfigFailureDoesNotCarryComposeOutput(t *testing.T) {
 	stackLocation := t.TempDir()
 	makeStack(t, stackLocation, "app", "compose.yaml")
 
-	_, err := NewCommandExecutor(stackLocation).ComposeConfig(t.Context(), "app")
+	_, err := allowingExecutor(stackLocation).ComposeConfig(t.Context(), "app")
 	if !errors.Is(err, ErrComposeConfigFailed) || !ComposeUnusable(err) {
 		t.Fatalf("expected a compose config failure, got %v", err)
 	}
 	if strings.Contains(err.Error(), "secret-file-content") {
 		t.Fatalf("compose output reached the error: %v", err)
+	}
+}
+
+func TestComposeCommandRunsNothingThePolicyRefuses(t *testing.T) {
+	stackLocation := t.TempDir()
+	makeStack(t, stackLocation, "My.App", "compose.yaml", "compose.override.yml")
+	refusal := errors.Join(ErrComposePolicy, errors.New("service web: privileged needs the privileged grant"))
+	policy := &stubPolicy{err: refusal}
+
+	cmd, err := NewCommandExecutor(stackLocation, policy).ComposeCommand(t.Context(), "My.App", "down")
+	if cmd != nil || !errors.Is(err, ErrComposePolicy) || !ComposeUnusable(err) {
+		t.Fatalf("expected the policy refusal and no command, got %v, %v", cmd, err)
+	}
+	if want := []string{"My.App|myapp|compose.yaml|compose.override.yml"}; !slices.Equal(policy.checked, want) {
+		t.Fatalf("policy checked %q, want %q", policy.checked, want)
+	}
+}
+
+func TestComposeCommandRefusesWithoutAPolicy(t *testing.T) {
+	stackLocation := t.TempDir()
+	makeStack(t, stackLocation, "app", "compose.yaml")
+
+	if _, err := NewCommandExecutor(stackLocation, nil).ComposeCommand(t.Context(), "app", "ps"); !errors.Is(err, ErrComposePolicy) {
+		t.Fatalf("expected a refusal without a policy, got %v", err)
 	}
 }

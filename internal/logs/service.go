@@ -20,9 +20,9 @@ type Service struct {
 	logger      *logging.Logger
 }
 
-func NewService(stackLocation string, logger *logging.Logger) *Service {
+func NewService(commandExec *docker.CommandExecutor, logger *logging.Logger) *Service {
 	return &Service{
-		commandExec: docker.NewCommandExecutor(stackLocation),
+		commandExec: commandExec,
 		logger:      logger.With(zap.String("component", "logs")),
 	}
 }

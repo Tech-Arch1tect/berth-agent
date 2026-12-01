@@ -45,6 +45,7 @@ type ServiceConfig struct {
 	TotalTimeout      time.Duration
 	GrypeScannerURL   string
 	GrypeScannerToken string
+	CommandExec       *docker.CommandExecutor
 }
 
 func NewService(cfg ServiceConfig, logger *logging.Logger) (*Service, error) {
@@ -59,7 +60,7 @@ func NewService(cfg ServiceConfig, logger *logging.Logger) (*Service, error) {
 
 	svc := &Service{
 		stackLocation:   cfg.StackLocation,
-		commandExec:     docker.NewCommandExecutor(cfg.StackLocation),
+		commandExec:     cfg.CommandExec,
 		persistenceDir:  cfg.PersistenceDir,
 		perImageTimeout: cfg.PerImageTimeout,
 		totalTimeout:    cfg.TotalTimeout,

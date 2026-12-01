@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/labstack/echo/v4"
+	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
 )
 
@@ -27,7 +28,7 @@ func TestStackLogsDistinguishMissingStacksFromUnusableCompose(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	handler := NewHandler(NewService(stackLocation, logger))
+	handler := NewHandler(NewService(docker.NewCommandExecutor(stackLocation, nil), logger))
 
 	call := func(stack string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()

@@ -28,6 +28,8 @@ type Config struct {
 	MaxSignedBodyBytes     int64
 	MaxDownloadBytes       int64
 	MaxUploadBytes         int64
+	ComposeGrantsDir       string
+	ComposeGrantTypes      string
 }
 
 func NewConfig() *Config {
@@ -52,6 +54,8 @@ func NewConfig() *Config {
 		MaxDownloadBytes:       int64(getEnvInt("MAX_DOWNLOAD_MB", 100)) * 1024 * 1024,
 		MaxUploadBytes:         int64(getEnvInt("MAX_UPLOAD_MB", 100)) * 1024 * 1024,
 		BackupPersistenceDir:   getEnv("BACKUP_PERSISTENCE_DIR", "/var/lib/berth-agent/backups"),
+		ComposeGrantsDir:       getEnv("COMPOSE_GRANTS_DIR", "/var/lib/berth-agent/grants"),
+		ComposeGrantTypes:      getEnv("COMPOSE_GRANT_TYPES", "networks,volumes,capabilities,devices"),
 	}
 }
 

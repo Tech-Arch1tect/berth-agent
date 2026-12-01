@@ -23,7 +23,7 @@ func stackHandlerForTest(t *testing.T) (*Handler, string) {
 	stackLocation := t.TempDir()
 	service := &Service{
 		stackLocation: stackLocation,
-		commandExec:   docker.NewCommandExecutor(stackLocation),
+		commandExec:   docker.NewCommandExecutor(stackLocation, nil),
 		logger:        logger,
 	}
 	return NewHandler(service, &audit.Service{}), stackLocation

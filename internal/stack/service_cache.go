@@ -41,13 +41,13 @@ type composeServiceModel struct {
 	Profiles []string `json:"profiles"`
 }
 
-func NewComposeModelCache(stackLocation string) *ComposeModelCache {
+func NewComposeModelCache(stackLocation string, commandExec *docker.CommandExecutor) *ComposeModelCache {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	cache := &ComposeModelCache{
 		models:        make(map[string]ComposeModel),
 		stackLocation: stackLocation,
-		commandExec:   docker.NewCommandExecutor(stackLocation),
+		commandExec:   commandExec,
 		ctx:           ctx,
 		cancel:        cancel,
 	}

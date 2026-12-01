@@ -21,7 +21,7 @@ func TestCreateStackRefusesNameSharingAProject(t *testing.T) {
 	}
 	service := &Service{
 		stackLocation: stackLocation,
-		commandExec:   docker.NewCommandExecutor(stackLocation),
+		commandExec:   docker.NewCommandExecutor(stackLocation, nil),
 		logger:        logger,
 	}
 

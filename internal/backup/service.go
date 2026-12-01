@@ -14,6 +14,7 @@ import (
 	"github.com/docker/docker/api/types/mount"
 	"github.com/google/uuid"
 	"github.com/tech-arch1tect/berth-agent/config"
+	"github.com/tech-arch1tect/berth-agent/internal/composepolicy"
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
 	"github.com/tech-arch1tect/berth-agent/internal/stack"
@@ -29,13 +30,14 @@ type Service struct {
 	logger       *logging.Logger
 	dockerClient *docker.Client
 	commandExec  *docker.CommandExecutor
+	policy       *composepolicy.Policy
 	stacks       stackLister
 	persistence  *RunPersistence
 	repoLocks    *repoLockTable
 	historyGate  sync.RWMutex
 }
 
-func NewService(cfg *config.Config, logger *logging.Logger, dockerClient *docker.Client, commandExec *docker.CommandExecutor, stacks stackLister) (*Service, error) {
+func NewService(cfg *config.Config, logger *logging.Logger, dockerClient *docker.Client, commandExec *docker.CommandExecutor, policy *composepolicy.Policy, stacks stackLister) (*Service, error) {
 	persistence, err := newRunPersistence(cfg.BackupPersistenceDir, []string{cfg.StackLocation, cfg.BackupLocation}, logger)
 	if err != nil {
 		return nil, err
@@ -45,6 +47,7 @@ func NewService(cfg *config.Config, logger *logging.Logger, dockerClient *docker
 		logger:       logger,
 		dockerClient: dockerClient,
 		commandExec:  commandExec,
+		policy:       policy,
 		stacks:       stacks,
 		persistence:  persistence,
 		repoLocks:    newRepoLockTable(),

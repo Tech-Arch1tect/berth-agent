@@ -19,12 +19,14 @@ var (
 	ErrAmbiguousComposeFile = errors.New("more than one compose file found, keep only one")
 	ErrProjectNameCollision = errors.New("stacks share a compose project name")
 	ErrComposeConfigFailed  = errors.New("docker compose could not load the compose file")
+	ErrComposePolicy        = errors.New("the compose policy refuses this stack")
 )
 
 func ComposeUnusable(err error) bool {
 	return errors.Is(err, ErrAmbiguousComposeFile) ||
 		errors.Is(err, ErrProjectNameCollision) ||
-		errors.Is(err, ErrComposeConfigFailed)
+		errors.Is(err, ErrComposeConfigFailed) ||
+		errors.Is(err, ErrComposePolicy)
 }
 
 type ComposeFiles struct {
@@ -64,13 +66,19 @@ func findSingleFile(stackPath string, names []string) (string, error) {
 	}
 }
 
-type CommandExecutor struct {
-	stackLocation string
+type ComposePolicy interface {
+	CheckCompose(ctx context.Context, stackName, projectName string, files ComposeFiles) error
 }
 
-func NewCommandExecutor(stackLocation string) *CommandExecutor {
+type CommandExecutor struct {
+	stackLocation string
+	policy        ComposePolicy
+}
+
+func NewCommandExecutor(stackLocation string, policy ComposePolicy) *CommandExecutor {
 	return &CommandExecutor{
 		stackLocation: stackLocation,
+		policy:        policy,
 	}
 }
 
@@ -86,6 +94,12 @@ func (e *CommandExecutor) ComposeCommand(ctx context.Context, stackName string, 
 	files, err := FindComposeFiles(stackPath)
 	if err != nil {
 		return nil, fmt.Errorf("stack '%s': %w", stackName, err)
+	}
+	if e.policy == nil {
+		return nil, fmt.Errorf("%w: no compose policy is configured", ErrComposePolicy)
+	}
+	if err := e.policy.CheckCompose(ctx, stackName, project, files); err != nil {
+		return nil, err
 	}
 
 	composeArgs := []string{"compose", "-p", project, "-f", files.Main}
