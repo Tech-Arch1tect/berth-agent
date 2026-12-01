@@ -18,7 +18,14 @@ var (
 	ErrNoComposeFile        = errors.New("no compose file found")
 	ErrAmbiguousComposeFile = errors.New("more than one compose file found, keep only one")
 	ErrProjectNameCollision = errors.New("stacks share a compose project name")
+	ErrComposeConfigFailed  = errors.New("docker compose could not load the compose file")
 )
+
+func ComposeUnusable(err error) bool {
+	return errors.Is(err, ErrAmbiguousComposeFile) ||
+		errors.Is(err, ErrProjectNameCollision) ||
+		errors.Is(err, ErrComposeConfigFailed)
+}
 
 type ComposeFiles struct {
 	Main     string
@@ -93,6 +100,18 @@ func (e *CommandExecutor) ComposeCommand(ctx context.Context, stackName string, 
 		"HOME=/tmp",
 	}
 	return cmd, nil
+}
+
+func (e *CommandExecutor) ComposeConfig(ctx context.Context, stackName string) ([]byte, error) {
+	cmd, err := e.ComposeCommand(ctx, stackName, "config", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%w (%v)", ErrComposeConfigFailed, err)
+	}
+	return output, nil
 }
 
 func (e *CommandExecutor) CheckProjectNameAvailable(stackName string) error {

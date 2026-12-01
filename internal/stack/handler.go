@@ -1,13 +1,28 @@
 package stack
 
 import (
+	"errors"
+	"net/http"
+	"strings"
+
 	"github.com/tech-arch1tect/berth-agent/internal/audit"
 	"github.com/tech-arch1tect/berth-agent/internal/common"
+	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/validation"
-	"strings"
 
 	"github.com/labstack/echo/v4"
 )
+
+func sendStackReadError(c echo.Context, err error) error {
+	switch {
+	case errors.Is(err, ErrStackNotFound):
+		return common.SendNotFound(c, err.Error())
+	case docker.ComposeUnusable(err):
+		return common.SendError(c, http.StatusUnprocessableEntity, err.Error())
+	default:
+		return common.SendInternalError(c, err.Error())
+	}
+}
 
 type Handler struct {
 	service      *Service
@@ -76,7 +91,7 @@ func (h *Handler) GetStackDetails(c echo.Context) error {
 	stackDetails, err := h.service.GetStackDetails(stackName)
 	if err != nil {
 		h.auditService.LogStackEvent(audit.EventStackGetDetails, c.RealIP(), stackName, false, err.Error(), nil)
-		return common.SendNotFound(c, err.Error())
+		return sendStackReadError(c, err)
 	}
 
 	h.auditService.LogStackEvent(audit.EventStackGetDetails, c.RealIP(), stackName, true, "", nil)
@@ -97,7 +112,7 @@ func (h *Handler) GetStackNetworks(c echo.Context) error {
 	networks, err := h.service.GetStackNetworks(stackName)
 	if err != nil {
 		h.auditService.LogStackEvent(audit.EventStackGetNetworks, c.RealIP(), stackName, false, err.Error(), nil)
-		return common.SendNotFound(c, err.Error())
+		return sendStackReadError(c, err)
 	}
 
 	h.auditService.LogStackEvent(audit.EventStackGetNetworks, c.RealIP(), stackName, true, "", nil)
@@ -118,7 +133,7 @@ func (h *Handler) GetStackVolumes(c echo.Context) error {
 	volumes, err := h.service.GetStackVolumes(stackName)
 	if err != nil {
 		h.auditService.LogStackEvent(audit.EventStackGetVolumes, c.RealIP(), stackName, false, err.Error(), nil)
-		return common.SendNotFound(c, err.Error())
+		return sendStackReadError(c, err)
 	}
 
 	h.auditService.LogStackEvent(audit.EventStackGetVolumes, c.RealIP(), stackName, true, "", nil)
@@ -143,7 +158,7 @@ func (h *Handler) GetStackEnvironmentVariables(c echo.Context) error {
 		h.auditService.LogStackEvent(audit.EventStackGetEnvVars, c.RealIP(), stackName, false, err.Error(), map[string]any{
 			"unmask": unmask,
 		})
-		return common.SendNotFound(c, err.Error())
+		return sendStackReadError(c, err)
 	}
 
 	h.auditService.LogStackEvent(audit.EventStackGetEnvVars, c.RealIP(), stackName, true, "", map[string]any{
@@ -196,7 +211,7 @@ func (h *Handler) GetContainerImageDetails(c echo.Context) error {
 	imageDetails, err := h.service.GetContainerImageDetails(stackName)
 	if err != nil {
 		h.auditService.LogStackEvent(audit.EventStackGetImages, c.RealIP(), stackName, false, err.Error(), nil)
-		return common.SendNotFound(c, err.Error())
+		return sendStackReadError(c, err)
 	}
 
 	h.auditService.LogStackEvent(audit.EventStackGetImages, c.RealIP(), stackName, true, "", nil)

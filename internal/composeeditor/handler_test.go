@@ -60,12 +60,40 @@ func TestComposeRoutesAnswerNotFoundForAMissingStack(t *testing.T) {
 
 func TestComposeRoutesStillAnswerServerErrorsForOtherFailures(t *testing.T) {
 	handler, stacks := composeHandlerForTest(t)
+	stack := filepath.Join(stacks, "unreadable")
+	if err := os.Mkdir(stack, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stack, "compose.yaml"), []byte("services: {}\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	recorder := callCompose(t, handler.GetComposeConfig, http.MethodGet, "unreadable", "")
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("unreadable compose file: status %d body %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestComposeReadExplainsStacksWithoutOneUsableComposeFile(t *testing.T) {
+	handler, stacks := composeHandlerForTest(t)
 	if err := os.Mkdir(filepath.Join(stacks, "empty"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	recorder := callCompose(t, handler.GetComposeConfig, http.MethodGet, "empty", "")
-	if recorder.Code != http.StatusInternalServerError {
+	twoFiles := filepath.Join(stacks, "two-files")
+	if err := os.Mkdir(twoFiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"compose.yaml", "docker-compose.yml"} {
+		if err := os.WriteFile(filepath.Join(twoFiles, name), []byte("services: {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if recorder := callCompose(t, handler.GetComposeConfig, http.MethodGet, "empty", ""); recorder.Code != http.StatusNotFound {
 		t.Fatalf("stack without a compose file: status %d body %s", recorder.Code, recorder.Body.String())
+	}
+	recorder := callCompose(t, handler.GetComposeConfig, http.MethodGet, "two-files", "")
+	if recorder.Code != http.StatusUnprocessableEntity || !strings.Contains(recorder.Body.String(), "compose.yaml, docker-compose.yml") {
+		t.Fatalf("stack with two compose files: status %d body %s", recorder.Code, recorder.Body.String())
 	}
 }
 

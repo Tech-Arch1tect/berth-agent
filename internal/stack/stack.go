@@ -276,6 +276,8 @@ type ImageHistoryLayer struct {
 	Tags      []string `json:"tags,omitempty"`
 }
 
+var ErrStackNotFound = errors.New("stack not found")
+
 type Service struct {
 	stackLocation string
 	commandExec   *docker.CommandExecutor
@@ -412,13 +414,13 @@ func (s *Service) GetStackDetails(name string) (*StackDetails, error) {
 
 	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
 		s.logger.Error("Stack not found", zap.String("stack", name), zap.String("path", stackPath))
-		return nil, fmt.Errorf("stack '%s' not found", name)
+		return nil, fmt.Errorf("%w: %s", ErrStackNotFound, name)
 	}
 
 	files, err := docker.FindComposeFiles(stackPath)
 	if errors.Is(err, docker.ErrNoComposeFile) {
 		s.logger.Error("No compose file found in stack", zap.String("stack", name), zap.String("path", stackPath))
-		return nil, fmt.Errorf("no compose file found in stack '%s'", name)
+		return nil, fmt.Errorf("%w: no compose file in %s", ErrStackNotFound, name)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("stack '%s': %w", name, err)
@@ -552,14 +554,9 @@ func (s *Service) listStackContainers(stackName string) ([]stackContainerRef, er
 func (s *Service) parseComposeServicesAndImages(stackPath, composeFile string) ([]ComposeService, error) {
 	stackName := filepath.Base(stackPath)
 
-	cmd, err := s.commandExec.ComposeCommand(context.Background(), stackName, "config", "--format", "json")
+	output, err := s.commandExec.ComposeConfig(context.Background(), stackName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create compose command: %w", err)
-	}
-
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get compose config: %w", err)
+		return nil, err
 	}
 
 	var config map[string]any
@@ -853,7 +850,7 @@ func (s *Service) GetStackNetworks(name string) ([]Network, error) {
 
 	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
 		s.logger.Error("Stack not found for network retrieval", zap.String("stack", name), zap.String("path", stackPath))
-		return nil, fmt.Errorf("stack '%s' not found", name)
+		return nil, fmt.Errorf("%w: %s", ErrStackNotFound, name)
 	}
 
 	composeNetworks, err := s.getComposeNetworks(stackPath)
@@ -914,14 +911,9 @@ func (s *Service) getComposeNetworks(stackPath string) (map[string]Network, erro
 func (s *Service) parseComposeNetworks(stackPath, composeFile string) (map[string]Network, error) {
 	stackName := filepath.Base(stackPath)
 
-	cmd, err := s.commandExec.ComposeCommand(context.Background(), stackName, "config", "--format", "json")
+	output, err := s.commandExec.ComposeConfig(context.Background(), stackName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create compose command: %w", err)
-	}
-
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get compose config: %w", err)
+		return nil, err
 	}
 
 	var config map[string]any
@@ -1070,7 +1062,7 @@ func (s *Service) GetStackVolumes(name string) ([]Volume, error) {
 
 	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
 		s.logger.Error("Stack not found for volume retrieval", zap.String("stack", name), zap.String("path", stackPath))
-		return nil, fmt.Errorf("stack '%s' not found", name)
+		return nil, fmt.Errorf("%w: %s", ErrStackNotFound, name)
 	}
 
 	composeVolumes, err := s.getComposeVolumes(stackPath)
@@ -1131,14 +1123,9 @@ func (s *Service) getComposeVolumes(stackPath string) (map[string]Volume, error)
 func (s *Service) parseComposeVolumes(stackPath, composeFile string) (map[string]Volume, error) {
 	stackName := filepath.Base(stackPath)
 
-	cmd, err := s.commandExec.ComposeCommand(context.Background(), stackName, "config", "--format", "json")
+	output, err := s.commandExec.ComposeConfig(context.Background(), stackName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create compose command: %w", err)
-	}
-
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute compose config: %w", err)
+		return nil, err
 	}
 
 	var composeData struct {
@@ -1421,7 +1408,7 @@ func (s *Service) GetStackEnvironmentVariables(name string, unmask bool) (map[st
 
 	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
 		s.logger.Error("Stack not found for environment retrieval", zap.String("stack", name), zap.String("path", stackPath))
-		return nil, fmt.Errorf("stack '%s' not found", name)
+		return nil, fmt.Errorf("%w: %s", ErrStackNotFound, name)
 	}
 
 	composeEnvironment, err := s.getComposeEnvironment(stackPath)
@@ -1460,14 +1447,9 @@ func (s *Service) getComposeEnvironment(stackPath string) (map[string][]ServiceE
 func (s *Service) parseComposeEnvironment(stackPath, composeFile string) (map[string][]ServiceEnvironment, error) {
 	stackName := filepath.Base(stackPath)
 
-	cmd, err := s.commandExec.ComposeCommand(context.Background(), stackName, "config", "--format", "json")
+	output, err := s.commandExec.ComposeConfig(context.Background(), stackName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create compose command: %w", err)
-	}
-
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute compose config: %w", err)
+		return nil, err
 	}
 
 	var composeData struct {
@@ -1841,7 +1823,7 @@ func (s *Service) GetContainerImageDetails(stackName string) ([]ContainerImageDe
 
 	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
 		s.logger.Error("Stack not found for image details retrieval", zap.String("stack", stackName), zap.String("path", stackPath))
-		return nil, fmt.Errorf("stack '%s' not found", stackName)
+		return nil, fmt.Errorf("%w: %s", ErrStackNotFound, stackName)
 	}
 
 	containers, err := s.getContainerInfoViaAPI(stackName)

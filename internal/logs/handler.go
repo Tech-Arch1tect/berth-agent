@@ -1,11 +1,13 @@
 package logs
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/labstack/echo/v4"
+	"github.com/tech-arch1tect/berth-agent/internal/docker"
 )
 
 type Handler struct {
@@ -39,7 +41,14 @@ func (h *Handler) GetStackLogs(c echo.Context) error {
 
 	logs, err := h.service.GetStackLogs(c.Request().Context(), req)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, docker.ErrNoComposeFile):
+			status = http.StatusNotFound
+		case docker.ComposeUnusable(err):
+			status = http.StatusUnprocessableEntity
+		}
+		return c.JSON(status, map[string]string{
 			"error": err.Error(),
 		})
 	}

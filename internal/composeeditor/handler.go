@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/labstack/echo/v4"
+	"github.com/tech-arch1tect/berth-agent/internal/docker"
 )
 
 type Handler struct {
@@ -73,9 +74,9 @@ func (h *Handler) UpdateCompose(c echo.Context) error {
 func composeError(c echo.Context, err error) error {
 	status := http.StatusInternalServerError
 	switch {
-	case errors.Is(err, ErrStackNotFound):
+	case errors.Is(err, ErrStackNotFound), errors.Is(err, docker.ErrNoComposeFile):
 		status = http.StatusNotFound
-	case errors.Is(err, ErrInvalidCompose):
+	case errors.Is(err, ErrInvalidCompose), docker.ComposeUnusable(err):
 		status = http.StatusUnprocessableEntity
 	}
 	return c.JSON(status, map[string]string{"error": err.Error()})

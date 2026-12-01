@@ -137,3 +137,22 @@ func TestComposeCommandRefusesStackWithoutComposeFile(t *testing.T) {
 		t.Fatalf("expected the empty stack to be refused instead of using a parent compose file, got %v", err)
 	}
 }
+
+func TestComposeConfigFailureDoesNotCarryComposeOutput(t *testing.T) {
+	binDir := t.TempDir()
+	fakeDocker := "#!/bin/sh\necho 'root:secret-file-content' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(fakeDocker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	stackLocation := t.TempDir()
+	makeStack(t, stackLocation, "app", "compose.yaml")
+
+	_, err := NewCommandExecutor(stackLocation).ComposeConfig(t.Context(), "app")
+	if !errors.Is(err, ErrComposeConfigFailed) || !ComposeUnusable(err) {
+		t.Fatalf("expected a compose config failure, got %v", err)
+	}
+	if strings.Contains(err.Error(), "secret-file-content") {
+		t.Fatalf("compose output reached the error: %v", err)
+	}
+}
