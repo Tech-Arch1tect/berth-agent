@@ -76,6 +76,11 @@ func (s *Service) buildDependsOnNode(deps map[string]DependsOnConfig) *yaml.Node
 	return node
 }
 
+func healthcheckIsEmpty(hc *HealthcheckConfig) bool {
+	return len(hc.Test) == 0 && hc.Interval == "" && hc.Timeout == "" && hc.Retries == nil &&
+		hc.StartPeriod == "" && hc.StartInterval == "" && !hc.Disable
+}
+
 func (s *Service) buildHealthcheckNode(hc *HealthcheckConfig) *yaml.Node {
 	node := createMappingNode()
 

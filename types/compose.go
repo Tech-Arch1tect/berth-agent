@@ -35,8 +35,9 @@ type ServiceChanges struct {
 	Volumes     *[]VolumeMount                    `json:"volumes,omitempty"`
 	Command     *CommandConfig                    `json:"command,omitempty"`
 	Entrypoint  *CommandConfig                    `json:"entrypoint,omitempty"`
-	DependsOn   map[string]DependsOnConfig        `json:"depends_on,omitempty"`
+	DependsOn   *map[string]DependsOnConfig       `json:"depends_on,omitempty"`
 	Healthcheck *HealthcheckConfig                `json:"healthcheck,omitempty"`
+	Init        *bool                             `json:"init,omitempty"`
 	Restart     *string                           `json:"restart,omitempty"`
 	Labels      map[string]*string                `json:"labels,omitempty"`
 	Deploy      *DeployConfig                     `json:"deploy,omitempty"`

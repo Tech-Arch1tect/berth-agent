@@ -295,10 +295,25 @@ func (s *Service) applyServiceChangesToYaml(root *yaml.Node, serviceChanges map[
 			}
 		}
 		if svcChanges.DependsOn != nil {
-			s.setYamlNode(serviceNode, "depends_on", s.buildDependsOnNode(svcChanges.DependsOn))
+			if len(*svcChanges.DependsOn) == 0 {
+				s.deleteYamlKey(serviceNode, "depends_on")
+			} else {
+				s.setYamlNode(serviceNode, "depends_on", s.buildDependsOnNode(*svcChanges.DependsOn))
+			}
 		}
 		if svcChanges.Healthcheck != nil {
-			s.setYamlNode(serviceNode, "healthcheck", s.buildHealthcheckNode(svcChanges.Healthcheck))
+			if healthcheckIsEmpty(svcChanges.Healthcheck) {
+				s.deleteYamlKey(serviceNode, "healthcheck")
+			} else {
+				s.setYamlNode(serviceNode, "healthcheck", s.buildHealthcheckNode(svcChanges.Healthcheck))
+			}
+		}
+		if svcChanges.Init != nil {
+			if *svcChanges.Init {
+				s.setYamlNode(serviceNode, "init", &yaml.Node{Kind: yaml.ScalarNode, Value: "true", Tag: "!!bool"})
+			} else {
+				s.deleteYamlKey(serviceNode, "init")
+			}
 		}
 		if svcChanges.Deploy != nil {
 			s.setYamlNode(serviceNode, "deploy", s.buildDeployNode(svcChanges.Deploy))
