@@ -52,3 +52,45 @@ func TestARegistryWideCredentialIsTheFallbackAndTheOnlyOneForBuilds(t *testing.T
 		t.Fatalf("build credentials: %+v", wide)
 	}
 }
+
+func TestBuildsLogInOnlyTheFirstRegistryWideCredentialOfEachRegistry(t *testing.T) {
+	credentials := []Credential{
+		{Registry: "ghcr.io", Username: "exact-stack"},
+		{Registry: "https://GHCR.io/", Username: "any-stack"},
+		{Registry: "registry.example.com", Username: "example"},
+	}
+	wide := RegistryWide(credentials)
+	if len(wide) != 2 || wide[0].Username != "exact-stack" || wide[1].Username != "example" {
+		t.Fatalf("build credentials: %+v", wide)
+	}
+}
+
+func TestSelectionEdgeCases(t *testing.T) {
+	credentials := []Credential{
+		{Registry: "docker.io", Username: "official", ImagePattern: "redis"},
+		{Registry: "registry-1.docker.io", Username: "hub-library", ImagePattern: "docker.io/library/*"},
+		{Registry: "HTTPS://Registry.Example.com:5000/", Username: "first-tie", ImagePattern: "registry.example.com:5000/a*"},
+		{Registry: "registry.example.com:5000", Username: "second-tie", ImagePattern: "registry.example.com:5000/*b"},
+	}
+	for _, test := range []struct {
+		image string
+		user  string
+	}{
+		{"redis:7", "hub-library"},
+		{"docker.io/library/mysql", "hub-library"},
+		{"index.docker.io/library/mysql:8", "hub-library"},
+		{"registry.example.com:5000/ab:1", "first-tie"},
+		{"registry.example.com:5000/xb:1", "second-tie"},
+		{"UPPER/case:1", ""},
+		{"", ""},
+	} {
+		got := Select(test.image, credentials)
+		user := ""
+		if got != nil {
+			user = got.Username
+		}
+		if user != test.user {
+			t.Errorf("%q: got credential %q, want %q", test.image, user, test.user)
+		}
+	}
+}

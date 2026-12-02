@@ -2,6 +2,7 @@ package registryauth
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/distribution/reference"
@@ -58,7 +59,8 @@ func Select(image string, candidates []Credential) *Credential {
 func RegistryWide(candidates []Credential) []Credential {
 	var wide []Credential
 	for _, candidate := range candidates {
-		if candidate.ImagePattern == "" {
+		registry := NormaliseRegistry(candidate.Registry)
+		if candidate.ImagePattern == "" && !slices.ContainsFunc(wide, func(kept Credential) bool { return NormaliseRegistry(kept.Registry) == registry }) {
 			wide = append(wide, candidate)
 		}
 	}
