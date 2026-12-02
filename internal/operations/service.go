@@ -226,7 +226,7 @@ func (s *Service) runComposeOperation(ctx context.Context, operation *Operation,
 	operationID := operation.ID
 
 	request := operation.Request
-	credentials := request.RegistryCredentials
+	credentials := registryauth.OrderForStack(operation.StackName, request.RegistryCredentials)
 	if len(credentials) > 0 && (request.Command == "up" || request.Command == "pull") {
 		if err := s.pullPerCredential(ctx, operation, credentials); err != nil {
 			s.updateOperationStatus(operationID, "failed", nil)

@@ -1,6 +1,9 @@
 package registryauth
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestEachImageGetsOnlyTheCredentialScopedToIt(t *testing.T) {
 	credentials := []Credential{
@@ -92,5 +95,21 @@ func TestSelectionEdgeCases(t *testing.T) {
 		if user != test.user {
 			t.Errorf("%q: got credential %q, want %q", test.image, user, test.user)
 		}
+	}
+}
+
+func TestTheStacksOwnCredentialComesBeforePatternsAndPatternsBeforeEveryStack(t *testing.T) {
+	ordered := OrderForStack("prod-web", []Credential{
+		{Username: "every-stack", StackPattern: "*"},
+		{Username: "prod-first", StackPattern: "prod-*"},
+		{Username: "own", StackPattern: "prod-web"},
+		{Username: "prod-second", StackPattern: "*-web"},
+	})
+	var users []string
+	for _, credential := range ordered {
+		users = append(users, credential.Username)
+	}
+	if want := []string{"own", "prod-first", "prod-second", "every-stack"}; !slices.Equal(users, want) {
+		t.Fatalf("order %v, want %v", users, want)
 	}
 }

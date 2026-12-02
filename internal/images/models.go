@@ -1,16 +1,10 @@
 package images
 
-type RegistryCredential struct {
-	Registry     string `json:"registry"`
-	Username     string `json:"username"`
-	Password     string `json:"password"`
-	StackPattern string `json:"stack_pattern"`
-	ImagePattern string `json:"image_pattern"`
-}
+import "github.com/tech-arch1tect/berth-agent/internal/registryauth"
 
 type CheckImageUpdatesRequest struct {
-	RegistryCredentials []RegistryCredential `json:"registry_credentials,omitempty"`
-	DisabledRegistries  []string             `json:"disabled_registries,omitempty"`
+	RegistryCredentials []registryauth.Credential `json:"registry_credentials,omitempty"`
+	DisabledRegistries  []string                  `json:"disabled_registries,omitempty"`
 }
 
 type ContainerImageCheckResult struct {

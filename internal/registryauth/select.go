@@ -12,7 +12,27 @@ type Credential struct {
 	Registry     string `json:"registry"`
 	Username     string `json:"username"`
 	Password     string `json:"password"`
+	StackPattern string `json:"stack_pattern,omitempty"`
 	ImagePattern string `json:"image_pattern"`
+}
+
+func OrderForStack(stackName string, candidates []Credential) []Credential {
+	ordered := slices.Clone(candidates)
+	slices.SortStableFunc(ordered, func(a, b Credential) int {
+		return stackPatternRank(a.StackPattern, stackName) - stackPatternRank(b.StackPattern, stackName)
+	})
+	return ordered
+}
+
+func stackPatternRank(pattern, stackName string) int {
+	switch pattern {
+	case stackName:
+		return 0
+	case "*", "":
+		return 2
+	default:
+		return 1
+	}
 }
 
 func NormaliseRegistry(registry string) string {

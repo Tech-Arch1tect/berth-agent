@@ -14,6 +14,7 @@ import (
 
 	"github.com/distribution/reference"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
+	"github.com/tech-arch1tect/berth-agent/internal/registryauth"
 	"go.uber.org/zap"
 )
 
@@ -32,7 +33,7 @@ func newRegistryClient(logger *logging.Logger) *registryClient {
 	return &registryClient{logger: logger}
 }
 
-func (rc *registryClient) ResolveTagDigest(ctx context.Context, imageName string, cred *RegistryCredential, insecure bool) (string, error) {
+func (rc *registryClient) ResolveTagDigest(ctx context.Context, imageName string, cred *registryauth.Credential, insecure bool) (string, error) {
 	named, err := reference.ParseNormalizedNamed(imageName)
 	if err != nil {
 		return "", fmt.Errorf("invalid image reference %q: %w", imageName, err)
@@ -70,7 +71,7 @@ func (rc *registryClient) ResolveTagDigest(ctx context.Context, imageName string
 	return digest, nil
 }
 
-func (rc *registryClient) resolveViaScheme(ctx context.Context, scheme, apiHost, repoPath, tag string, cred *RegistryCredential, skipTLSVerify bool) (string, error) {
+func (rc *registryClient) resolveViaScheme(ctx context.Context, scheme, apiHost, repoPath, tag string, cred *registryauth.Credential, skipTLSVerify bool) (string, error) {
 	client := &http.Client{Timeout: registryRequestTimeout}
 	if skipTLSVerify {
 		client.Transport = &http.Transport{
@@ -152,7 +153,7 @@ func (rc *registryClient) doManifestRequest(ctx context.Context, client *http.Cl
 	return client.Do(req)
 }
 
-func (rc *registryClient) answerChallenge(ctx context.Context, client *http.Client, challenge, repoPath string, cred *RegistryCredential) (string, error) {
+func (rc *registryClient) answerChallenge(ctx context.Context, client *http.Client, challenge, repoPath string, cred *registryauth.Credential) (string, error) {
 	scheme, params := parseAuthChallenge(challenge)
 
 	switch scheme {
@@ -174,7 +175,7 @@ func (rc *registryClient) answerChallenge(ctx context.Context, client *http.Clie
 	}
 }
 
-func (rc *registryClient) fetchBearerToken(ctx context.Context, client *http.Client, params map[string]string, repoPath string, cred *RegistryCredential) (string, error) {
+func (rc *registryClient) fetchBearerToken(ctx context.Context, client *http.Client, params map[string]string, repoPath string, cred *registryauth.Credential) (string, error) {
 	realm := params["realm"]
 	if realm == "" {
 		return "", fmt.Errorf("bearer challenge missing realm")

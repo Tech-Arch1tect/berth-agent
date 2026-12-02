@@ -53,7 +53,7 @@ func NewService(dockerClient *docker.Client, logger *logging.Logger) *Service {
 	}
 }
 
-func (s *Service) CheckImageUpdates(ctx context.Context, credentials []RegistryCredential, disabledRegistries []string) ([]ContainerImageCheckResult, error) {
+func (s *Service) CheckImageUpdates(ctx context.Context, credentials []registryauth.Credential, disabledRegistries []string) ([]ContainerImageCheckResult, error) {
 	s.logger.Info("Starting image update check",
 		zap.Int("credential_count", len(credentials)),
 		zap.Int("disabled_registries_count", len(disabledRegistries)),
@@ -224,7 +224,7 @@ func (s *Service) isImageUpdateCheckDisabled(labels map[string]string) bool {
 	return false
 }
 
-func (s *Service) checkContainerImage(ctx context.Context, container containerInfo, credentials []RegistryCredential, disabledRegistries map[string]bool) ContainerImageCheckResult {
+func (s *Service) checkContainerImage(ctx context.Context, container containerInfo, credentials []registryauth.Credential, disabledRegistries map[string]bool) ContainerImageCheckResult {
 	registry := extractRegistry(container.imageName)
 
 	result := ContainerImageCheckResult{
@@ -355,23 +355,14 @@ func currentDigestFor(container containerInfo, latestDigest string) string {
 	return first
 }
 
-func credentialFor(stackName, imageName string, credentials []RegistryCredential) *RegistryCredential {
+func credentialFor(stackName, imageName string, credentials []registryauth.Credential) *registryauth.Credential {
 	var candidates []registryauth.Credential
-	var sources []*RegistryCredential
-	for i := range credentials {
-		if !matchesPattern(credentials[i].StackPattern, stackName) {
-			continue
-		}
-		candidates = append(candidates, registryauth.Credential{Registry: credentials[i].Registry, ImagePattern: credentials[i].ImagePattern})
-		sources = append(sources, &credentials[i])
-	}
-	selected := registryauth.Select(imageName, candidates)
-	for i := range candidates {
-		if selected == &candidates[i] {
-			return sources[i]
+	for _, credential := range credentials {
+		if matchesPattern(credential.StackPattern, stackName) {
+			candidates = append(candidates, credential)
 		}
 	}
-	return nil
+	return registryauth.Select(imageName, registryauth.OrderForStack(stackName, candidates))
 }
 
 func matchesPattern(pattern, name string) bool {

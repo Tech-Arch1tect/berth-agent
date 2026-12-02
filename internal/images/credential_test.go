@@ -1,9 +1,13 @@
 package images
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/tech-arch1tect/berth-agent/internal/registryauth"
+)
 
 func TestUpdateChecksUseTheCredentialScopedToTheStackAndImage(t *testing.T) {
-	credentials := []RegistryCredential{
+	credentials := []registryauth.Credential{
 		{Registry: "ghcr.io", Username: "prod-acme", StackPattern: "prod-*", ImagePattern: "ghcr.io/acme/*"},
 		{Registry: "ghcr.io", Username: "any-stack-wide", StackPattern: "*"},
 	}
@@ -22,6 +26,19 @@ func TestUpdateChecksUseTheCredentialScopedToTheStackAndImage(t *testing.T) {
 		}
 		if user != test.user {
 			t.Errorf("%s %s: got %q, want %q", test.stack, test.image, user, test.user)
+		}
+	}
+}
+
+func TestUpdateChecksPreferTheMostSpecificStackPattern(t *testing.T) {
+	credentials := []registryauth.Credential{
+		{Registry: "ghcr.io", Username: "any-stack", StackPattern: "*"},
+		{Registry: "ghcr.io", Username: "prod-stacks", StackPattern: "prod-*"},
+		{Registry: "ghcr.io", Username: "this-stack", StackPattern: "prod-web"},
+	}
+	for stack, want := range map[string]string{"prod-web": "this-stack", "prod-api": "prod-stacks", "dev": "any-stack"} {
+		if got := credentialFor(stack, "ghcr.io/acme/web:1", credentials); got == nil || got.Username != want {
+			t.Errorf("%s: got %+v, want %s", stack, got, want)
 		}
 	}
 }
