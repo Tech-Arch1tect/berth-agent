@@ -19,6 +19,7 @@ import (
 	"github.com/tech-arch1tect/berth-agent/internal/stackstate"
 	"github.com/tech-arch1tect/berth-agent/internal/validation"
 
+	"github.com/compose-spec/compose-go/v2/loader"
 	dockercontainer "github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/api/types/volume"
@@ -180,6 +181,8 @@ type Network struct {
 	Containers map[string]NetworkEndpoint `json:"containers,omitempty"`
 	Exists     bool                       `json:"exists"`
 	Created    string                     `json:"created,omitempty"`
+
+	resolvedName string
 }
 
 type VolumeMount struct {
@@ -208,6 +211,8 @@ type Volume struct {
 	Mountpoint string            `json:"mountpoint,omitempty"`
 	Scope      string            `json:"scope,omitempty"`
 	UsedBy     []VolumeUsage     `json:"used_by,omitempty"`
+
+	resolvedName string
 }
 
 type EnvironmentVariable struct {
@@ -868,18 +873,22 @@ func (s *Service) GetStackNetworks(name string) ([]Network, error) {
 		return nil, fmt.Errorf("failed to list Docker networks: %w", err)
 	}
 
-	var dockerNetworks []network.Inspect
+	project := loader.NormalizeProjectName(name)
+	declared := declaredNetworkNames(composeNetworks)
+	var dockerNetworks []ownedNetwork
 	for _, summary := range dockerNetworkSummaries {
-		if s.isStackNetwork(summary.Name, name) {
-			inspectedNet, err := s.dockerClient.InspectNetwork(ctx, summary.ID)
-			if err != nil {
-				continue
-			}
-			dockerNetworks = append(dockerNetworks, inspectedNet)
+		key, ok := ownedResourceKey(summary.Name, summary.Labels, project, labelComposeNetwork, declared)
+		if !ok {
+			continue
 		}
+		inspectedNet, err := s.dockerClient.InspectNetwork(ctx, summary.ID)
+		if err != nil {
+			continue
+		}
+		dockerNetworks = append(dockerNetworks, ownedNetwork{key: key, inspect: inspectedNet})
 	}
 
-	networks := s.mergeNetworkInformation(name, composeNetworks, dockerNetworks)
+	networks := s.mergeNetworkInformation(composeNetworks, dockerNetworks)
 	s.logger.Info("Stack networks retrieved successfully",
 		zap.String("stack", name),
 		zap.Int("network_count", len(networks)))
@@ -887,13 +896,37 @@ func (s *Service) GetStackNetworks(name string) ([]Network, error) {
 	return networks, nil
 }
 
-func (s *Service) isStackNetwork(networkName, stackName string) bool {
-	stackPrefix := stackName + "_"
-	defaultNetworkName := stackName + "_default"
+const (
+	labelComposeNetwork = "com.docker.compose.network"
+	labelComposeVolume  = "com.docker.compose.volume"
+)
 
-	return networkName == defaultNetworkName ||
-		strings.HasPrefix(networkName, stackPrefix) ||
-		strings.Contains(networkName, stackName)
+type ownedNetwork struct {
+	key     string
+	inspect network.Inspect
+}
+
+func ownedResourceKey(name string, labels map[string]string, project, keyLabel string, declared map[string]string) (string, bool) {
+	if key, ok := declared[name]; ok {
+		return key, true
+	}
+	if labels[docker.LabelComposeProject] != project {
+		return "", false
+	}
+	if key := labels[keyLabel]; key != "" {
+		return key, true
+	}
+	return name, true
+}
+
+func declaredNetworkNames(networks map[string]Network) map[string]string {
+	declared := make(map[string]string, len(networks))
+	for key, network := range networks {
+		if network.resolvedName != "" {
+			declared[network.resolvedName] = key
+		}
+	}
+	return declared
 }
 
 func (s *Service) getComposeNetworks(stackPath string) (map[string]Network, error) {
@@ -931,6 +964,9 @@ func (s *Service) parseComposeNetworks(stackPath, composeFile string) (map[strin
 			}
 
 			if networkConfigMap, ok := networkConfig.(map[string]any); ok {
+				if resolved, ok := networkConfigMap["name"].(string); ok {
+					network.resolvedName = resolved
+				}
 				if driver, ok := networkConfigMap["driver"].(string); ok {
 					network.Driver = driver
 				}
@@ -965,27 +1001,15 @@ func (s *Service) parseComposeNetworks(stackPath, composeFile string) (map[strin
 	return networks, nil
 }
 
-func (s *Service) mergeNetworkInformation(stackName string, composeNetworks map[string]Network, dockerNetworks []network.Inspect) []Network {
+func (s *Service) mergeNetworkInformation(composeNetworks map[string]Network, dockerNetworks []ownedNetwork) []Network {
 	networkMap := make(map[string]Network)
 
 	maps.Copy(networkMap, composeNetworks)
 
-	stackPrefix := stackName + "_"
-	defaultNetworkName := stackName + "_default"
-
-	for _, dockerNet := range dockerNetworks {
+	for _, owned := range dockerNetworks {
 		var net Network
-		var networkKey string
-
-		if dockerNet.Name == defaultNetworkName {
-			networkKey = "default"
-		} else if after, ok := strings.CutPrefix(dockerNet.Name, stackPrefix); ok {
-			networkKey = after
-		} else if strings.Contains(dockerNet.Name, stackName) {
-			networkKey = dockerNet.Name
-		} else {
-			continue
-		}
+		networkKey := owned.key
+		dockerNet := owned.inspect
 
 		if existing, exists := networkMap[networkKey]; exists {
 			net = existing
@@ -1080,20 +1104,24 @@ func (s *Service) GetStackVolumes(name string) ([]Volume, error) {
 		return nil, fmt.Errorf("failed to list Docker volumes: %w", err)
 	}
 
-	var dockerVolumes []*volume.Volume
-	for _, vol := range dockerVolumeList.Volumes {
-		if s.isStackVolume(vol.Name, name) {
-			dockerVolumes = append(dockerVolumes, vol)
-		}
-	}
-
 	containerInfo, err := s.getStackContainerVolumes(name)
 	if err != nil {
 		s.logger.Error("Failed to get container volume info", zap.String("stack", name), zap.Error(err))
 		return nil, fmt.Errorf("failed to get container volume info: %w", err)
 	}
 
-	volumes := s.mergeVolumeInformation(name, composeVolumes, dockerVolumes, containerInfo)
+	project := loader.NormalizeProjectName(name)
+	declared := declaredVolumeNames(composeVolumes)
+	var dockerVolumes []ownedVolume
+	for _, vol := range dockerVolumeList.Volumes {
+		if key, ok := ownedResourceKey(vol.Name, vol.Labels, project, labelComposeVolume, declared); ok {
+			dockerVolumes = append(dockerVolumes, ownedVolume{key: key, volume: vol})
+		} else if _, mounted := containerInfo[vol.Name]; mounted {
+			dockerVolumes = append(dockerVolumes, ownedVolume{key: vol.Name, volume: vol})
+		}
+	}
+
+	volumes := s.mergeVolumeInformation(composeVolumes, dockerVolumes, containerInfo)
 	s.logger.Info("Stack volumes retrieved successfully",
 		zap.String("stack", name),
 		zap.Int("volume_count", len(volumes)))
@@ -1101,11 +1129,19 @@ func (s *Service) GetStackVolumes(name string) ([]Volume, error) {
 	return volumes, nil
 }
 
-func (s *Service) isStackVolume(volumeName, stackName string) bool {
-	stackPrefix := stackName + "_"
+type ownedVolume struct {
+	key    string
+	volume *volume.Volume
+}
 
-	return strings.HasPrefix(volumeName, stackPrefix) ||
-		strings.Contains(volumeName, stackName)
+func declaredVolumeNames(volumes map[string]Volume) map[string]string {
+	declared := make(map[string]string, len(volumes))
+	for key, volume := range volumes {
+		if volume.resolvedName != "" {
+			declared[volume.resolvedName] = key
+		}
+	}
+	return declared
 }
 
 func (s *Service) getComposeVolumes(stackPath string) (map[string]Volume, error) {
@@ -1146,6 +1182,9 @@ func (s *Service) parseComposeVolumes(stackPath, composeFile string) (map[string
 		}
 
 		if config, ok := volumeConfig.(map[string]any); ok {
+			if resolved, ok := config["name"].(string); ok {
+				vol.resolvedName = resolved
+			}
 			if driver, ok := config["driver"].(string); ok {
 				vol.Driver = driver
 			}
@@ -1299,29 +1338,15 @@ func (s *Service) getStackContainerVolumes(stackName string) (map[string][]Volum
 	return volumeUsage, nil
 }
 
-func (s *Service) mergeVolumeInformation(stackName string, composeVolumes map[string]Volume, dockerVolumes []*volume.Volume, containerInfo map[string][]VolumeUsage) []Volume {
+func (s *Service) mergeVolumeInformation(composeVolumes map[string]Volume, dockerVolumes []ownedVolume, containerInfo map[string][]VolumeUsage) []Volume {
 	volumeMap := make(map[string]Volume)
 
 	maps.Copy(volumeMap, composeVolumes)
 
-	stackPrefix := stackName + "_"
-
-	for _, dockerVol := range dockerVolumes {
+	for _, owned := range dockerVolumes {
 		var vol Volume
-		var volumeKey string
-
-		if after, ok := strings.CutPrefix(dockerVol.Name, stackPrefix); ok {
-			volumeKey = after
-		} else if strings.Contains(dockerVol.Name, stackName) {
-			volumeKey = dockerVol.Name
-		} else {
-
-			if _, exists := containerInfo[dockerVol.Name]; exists {
-				volumeKey = dockerVol.Name
-			} else {
-				continue
-			}
-		}
+		volumeKey := owned.key
+		dockerVol := owned.volume
 
 		if existing, exists := volumeMap[volumeKey]; exists {
 			vol = existing
