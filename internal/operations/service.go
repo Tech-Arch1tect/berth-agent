@@ -618,6 +618,7 @@ func (s *Service) createTempDockerConfigWithBroadcast(ctx context.Context, crede
 	}
 
 	for _, cred := range credentials {
+		cred.Registry = registryauth.NormaliseRegistry(cred.Registry)
 		if err := validateRegistryCredential(cred); err != nil {
 			os.RemoveAll(tempDir)
 			return "", err
