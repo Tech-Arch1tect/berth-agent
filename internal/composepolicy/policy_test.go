@@ -120,7 +120,6 @@ func TestComposeFeaturesNeedTheirGrant(t *testing.T) {
 		{name: "privileged hook", service: "post_start: [{command: [id], privileged: true}]", key: "hook privileged", grant: KindPrivileged, lift: Grants{Privileged: true}},
 		{name: "host bind", service: "volumes: [/etc:/host-etc]", key: "volumes", grant: KindHostPaths, lift: Grants{HostPaths: []HostPathGrant{{Path: "/etc"}}}},
 		{name: "read-only host bind under a read-only grant", service: "volumes: [/srv/media:/media:ro]", key: "volumes", grant: KindHostPaths, lift: Grants{HostPaths: []HostPathGrant{{Path: "/srv", ReadOnly: true}}}},
-		{name: "host env file", service: "env_file: [/proc/self/environ]", key: "env_file", grant: KindHostPaths, lift: Grants{HostPaths: []HostPathGrant{{Path: "/proc/self", ReadOnly: true}}}},
 		{name: "docker socket", service: "volumes: [/var/run/docker.sock:/var/run/docker.sock]", key: "volumes", grant: KindDockerSocket, lift: Grants{DockerSocket: true}},
 		{name: "external network", service: "networks: [proxy]", top: "networks:\n  proxy:\n    external: true\n", key: "networks.proxy", grant: KindNetworks, lift: Grants{Networks: []string{"proxy"}}},
 		{name: "network by mode", service: "network_mode: proxy", key: "network_mode", grant: KindNetworks, lift: Grants{Networks: []string{"proxy"}}},
@@ -130,7 +129,6 @@ func TestComposeFeaturesNeedTheirGrant(t *testing.T) {
 		{name: "macvlan network", service: "networks: [lan]", top: "networks:\n  lan:\n    driver: macvlan\n", key: "networks.lan.driver", grant: KindPrivileged, lift: Grants{Privileged: true}},
 		{name: "build ssh", service: "build: {context: ., ssh: [default]}", key: "build.ssh", grant: KindBuild, lift: Grants{Build: []string{BuildSSH}}},
 		{name: "build host network", service: "build: {context: ., network: host}", key: "build.network", grant: KindBuild, lift: Grants{Build: []string{BuildHostNetwork}}},
-		{name: "build context outside", service: "build: {context: /opt/src}", key: "build.context", grant: KindHostPaths, lift: Grants{HostPaths: []HostPathGrant{{Path: "/opt/src", ReadOnly: true}}}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -164,6 +162,12 @@ func TestComposeFeaturesThatNoGrantAllows(t *testing.T) {
 		{name: "another stack's secrets", service: "volumes: [SECRETS/other:/s:ro]", key: "volumes"},
 		{name: "the backup location", service: "volumes: [BACKUPS:/b:ro]", key: "volumes"},
 		{name: "external secret", service: "secrets: [db]", top: "secrets:\n  db:\n    external: true\n", key: "secrets.db.external"},
+		{name: "env file read by the agent", service: "env_file: [/etc/app.env]", key: "env_file"},
+		{name: "label file read by the agent", service: "label_file: [/etc/app.labels]", key: "label_file"},
+		{name: "build context outside", service: "build: {context: /etc/src}", key: "build.context"},
+		{name: "dockerfile outside", service: "build: {context: ., dockerfile: /etc/Dockerfile}", key: "build.dockerfile"},
+		{name: "additional context outside", service: "build: {context: ., additional_contexts: {extra: /etc/extra}}", key: "build.additional_contexts.extra"},
+		{name: "oci layout outside", service: "build: {context: ., additional_contexts: {base: \"oci-layout:///etc/layout\"}}", key: "build.additional_contexts.base"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -185,6 +189,23 @@ func TestComposeFeaturesThatNoGrantAllows(t *testing.T) {
 				t.Fatalf("expected %q to be refused outright, got %v", test.key, f.check(t, "app"))
 			}
 		})
+	}
+}
+
+func TestOwnSecretsCannotBecomeEnvironmentFiles(t *testing.T) {
+	f := newFixture(t, everyGrantType)
+	secret := filepath.Join(f.secrets, "app", "db")
+	if err := os.MkdirAll(filepath.Dir(secret), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, []byte("PASSWORD=x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.writeStack(t, "app", map[string]string{"compose.yaml": "services:\n  web:\n    image: busybox\n    env_file: [" + secret + "]\n    volumes: [" + secret + ":/run/db:ro]\n"})
+
+	violations := violationsOf(t, f.check(t, "app"))
+	if len(violations) != 1 || violations[0].Key != "env_file" || violations[0].Grant != "" {
+		t.Fatalf("expected only the env_file refused, got %v", violations)
 	}
 }
 

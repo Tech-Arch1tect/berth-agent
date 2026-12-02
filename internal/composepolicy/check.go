@@ -110,7 +110,9 @@ func (e *Evaluator) add(violation Violation) {
 	e.violations = append(e.violations, violation)
 }
 
-func (e *Evaluator) HostPath(service, key, path string, write bool) {
+const agentReadReason = "compose reads it inside the agent, so it must be inside the stack"
+
+func (e *Evaluator) record(service, key, path string, write bool) (checkedPath, bool) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(e.stackPath, path)
 	}
@@ -119,7 +121,7 @@ func (e *Evaluator) HostPath(service, key, path string, write bool) {
 		resolved, err := resolveExisting(path)
 		if err != nil {
 			e.report(service, key, path, "")
-			return
+			return checkedPath{}, false
 		}
 		path = resolved
 	}
@@ -128,6 +130,22 @@ func (e *Evaluator) HostPath(service, key, path string, write bool) {
 	if write {
 		e.writable = append(e.writable, path)
 	}
+	return use, true
+}
+
+func (e *Evaluator) AgentPath(service, key, path string) {
+	use, ok := e.record(service, key, path, false)
+	if ok && !within(use.path, e.stackPath) {
+		e.reportReason(service, key, use.path, agentReadReason)
+	}
+}
+
+func (e *Evaluator) HostPath(service, key, path string, write bool) {
+	use, ok := e.record(service, key, path, write)
+	if !ok {
+		return
+	}
+	path = use.path
 	if within(path, e.stackPath) || within(path, e.ownSecrets) {
 		return
 	}
@@ -343,10 +361,10 @@ func (e *Evaluator) service(name string, service types.ServiceConfig) {
 		}
 	}
 	for _, envFile := range service.EnvFiles {
-		e.HostPath(name, "env_file", envFile.Path, false)
+		e.AgentPath(name, "env_file", envFile.Path)
 	}
 	for _, labelFile := range service.LabelFiles {
-		e.HostPath(name, "label_file", labelFile, false)
+		e.AgentPath(name, "label_file", labelFile)
 	}
 	if service.CredentialSpec != nil && service.CredentialSpec.File != "" {
 		e.HostPath(name, "credential_spec.file", service.CredentialSpec.File, false)
@@ -371,23 +389,23 @@ func (e *Evaluator) networkMode(service, mode string) {
 func (e *Evaluator) buildConfig(service string, build *types.BuildConfig) {
 	localContext := build.Context != "" && !isRemoteReference(build.Context)
 	if localContext {
-		e.HostPath(service, "build.context", build.Context, false)
+		e.AgentPath(service, "build.context", build.Context)
 		if build.Dockerfile != "" && build.DockerfileInline == "" {
 			dockerfile := build.Dockerfile
 			if !filepath.IsAbs(dockerfile) {
 				dockerfile = filepath.Join(build.Context, dockerfile)
 			}
-			e.HostPath(service, "build.dockerfile", dockerfile, false)
+			e.AgentPath(service, "build.dockerfile", dockerfile)
 		}
 	}
 	for _, name := range sortedKeys(build.AdditionalContexts) {
 		context := build.AdditionalContexts[name]
 		switch {
 		case strings.HasPrefix(context, "oci-layout://"):
-			e.HostPath(service, "build.additional_contexts."+name, strings.TrimPrefix(context, "oci-layout://"), false)
+			e.AgentPath(service, "build.additional_contexts."+name, strings.TrimPrefix(context, "oci-layout://"))
 		case strings.HasPrefix(context, "docker-image://"), strings.HasPrefix(context, "service:"), strings.HasPrefix(context, "target:"), isRemoteReference(context):
 		default:
-			e.HostPath(service, "build.additional_contexts."+name, context, false)
+			e.AgentPath(service, "build.additional_contexts."+name, context)
 		}
 	}
 	if len(build.SSH) > 0 {
