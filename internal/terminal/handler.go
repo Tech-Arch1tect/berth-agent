@@ -16,6 +16,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"go.uber.org/zap"
 
+	"github.com/tech-arch1tect/berth-agent/internal/sidecar"
 	ws "github.com/tech-arch1tect/berth-agent/internal/websocket"
 )
 
@@ -141,6 +142,11 @@ func (h *Handler) HandleTerminalWebSocket(c echo.Context) error {
 			var req TerminalRequest
 			if err := json.Unmarshal(rawMessage, &req); err != nil {
 				h.sendError(conn, "Invalid terminal start request", err.Error())
+				continue
+			}
+
+			if req.StackName == sidecar.AgentStackName {
+				h.sendError(conn, "Terminal unavailable", sidecar.ErrAgentStackReserved.Error())
 				continue
 			}
 

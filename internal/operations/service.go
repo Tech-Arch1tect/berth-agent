@@ -93,6 +93,10 @@ func (s *Service) StartOperation(ctx context.Context, stackName string, req Oper
 		return "", fmt.Errorf("stack-wide operations are not supported for berth-agent stack - please target specific services only")
 	}
 
+	if stackName == sidecar.AgentStackName && (req.Command == "create-backup" || req.Command == "restore-backup") {
+		return "", sidecar.ErrAgentStackReserved
+	}
+
 	s.mutex.Lock()
 	if existingOpID, exists := s.activeOperations[stackName]; exists {
 		s.mutex.Unlock()
