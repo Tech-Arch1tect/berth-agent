@@ -16,7 +16,20 @@ var (
 	ErrInvalidOption      = errors.New("invalid option")
 	ErrInvalidServiceName = errors.New("invalid service name")
 	ErrCommandInjection   = errors.New("command injection detected")
+	ErrInvalidRegistry    = errors.New("invalid registry credential")
 )
+
+var registryHostPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
+
+func validateRegistryCredential(cred RegistryCredential) error {
+	if !registryHostPattern.MatchString(cred.Registry) {
+		return fmt.Errorf("%w: registry %q must be a host name with an optional port", ErrInvalidRegistry, cred.Registry)
+	}
+	if cred.Username == "" || strings.HasPrefix(cred.Username, "-") || strings.ContainsAny(cred.Username, "\r\n") {
+		return fmt.Errorf("%w: the username for %s is not usable", ErrInvalidRegistry, cred.Registry)
+	}
+	return nil
+}
 
 var validCommands = map[string]bool{
 	"up":              true,

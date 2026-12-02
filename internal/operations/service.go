@@ -592,9 +592,13 @@ func (s *Service) createTempDockerConfigWithBroadcast(ctx context.Context, crede
 	}
 
 	for _, cred := range credentials {
+		if err := validateRegistryCredential(cred); err != nil {
+			os.RemoveAll(tempDir)
+			return "", err
+		}
 		broadcaster.Broadcast(StreamTypeProgress, fmt.Sprintf("Authenticating to %s...", cred.Registry))
 
-		cmd := exec.CommandContext(ctx, "docker", "login", cred.Registry, "-u", cred.Username, "--password-stdin")
+		cmd := exec.CommandContext(ctx, "docker", "login", "--username="+cred.Username, "--password-stdin", cred.Registry)
 		cmd.Env = []string{
 			fmt.Sprintf("DOCKER_CONFIG=%s", tempDir),
 			"PATH=/usr/local/bin:/usr/bin:/bin",
