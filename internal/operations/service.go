@@ -13,6 +13,7 @@ import (
 	"github.com/tech-arch1tect/berth-agent/internal/backup"
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
+	"github.com/tech-arch1tect/berth-agent/internal/registryauth"
 	"github.com/tech-arch1tect/berth-agent/internal/sidecar"
 	"github.com/tech-arch1tect/berth-agent/internal/validation"
 	"io"
@@ -224,10 +225,35 @@ func (s *Service) runOperation(operation *Operation) {
 func (s *Service) runComposeOperation(ctx context.Context, operation *Operation, stackPath string) {
 	operationID := operation.ID
 
+	request := operation.Request
+	credentials := request.RegistryCredentials
+	if len(credentials) > 0 && (request.Command == "up" || request.Command == "pull") {
+		if err := s.pullPerCredential(ctx, operation, credentials); err != nil {
+			s.updateOperationStatus(operationID, "failed", nil)
+			operation.Broadcaster.BroadcastError(fmt.Sprintf("Pulling images failed: %v", err))
+			s.auditService.LogOperationEvent(audit.EventOperationFailed, "", operation.StackName, operationID, request.Command, false, err.Error(), time.Since(operation.StartTime).Milliseconds(), map[string]any{
+				"services": request.Services,
+			})
+			return
+		}
+		if request.Command == "pull" {
+			exitCode := 0
+			s.updateOperationStatus(operationID, "completed", &exitCode)
+			operation.Broadcaster.BroadcastComplete(true, exitCode)
+			s.auditService.LogOperationEvent(audit.EventOperationCompleted, "", operation.StackName, operationID, request.Command, true, "", time.Since(operation.StartTime).Milliseconds(), map[string]any{
+				"exit_code": 0,
+				"services":  request.Services,
+			})
+			return
+		}
+		request.Options = withPullNever(request.Options)
+		credentials = registryauth.RegistryWide(credentials)
+	}
+
 	var tempDockerConfig string
-	if len(operation.Request.RegistryCredentials) > 0 {
+	if len(credentials) > 0 {
 		var err error
-		tempDockerConfig, err = s.createTempDockerConfigWithBroadcast(ctx, operation.Request.RegistryCredentials, operation.Broadcaster)
+		tempDockerConfig, err = s.createTempDockerConfigWithBroadcast(ctx, credentials, operation.Broadcaster)
 		if err != nil {
 			s.updateOperationStatus(operationID, "failed", nil)
 			operation.Broadcaster.BroadcastError(fmt.Sprintf("Registry authentication failed: %v", err))
@@ -236,7 +262,7 @@ func (s *Service) runComposeOperation(ctx context.Context, operation *Operation,
 		defer os.RemoveAll(tempDockerConfig)
 	}
 
-	cmd, err := s.buildCommand(operation.StackName, operation.Request)
+	cmd, err := s.buildCommand(operation.StackName, request)
 	if err != nil {
 		s.updateOperationStatus(operationID, "failed", nil)
 		operation.Broadcaster.BroadcastError(fmt.Sprintf("Failed to prepare the compose command: %v", err))
@@ -580,7 +606,7 @@ func (s *Service) handleBackupOperationWithBroadcast(ctx context.Context, operat
 	return nil
 }
 
-func (s *Service) createTempDockerConfigWithBroadcast(ctx context.Context, credentials []RegistryCredential, broadcaster *Broadcaster) (string, error) {
+func (s *Service) createTempDockerConfigWithBroadcast(ctx context.Context, credentials []registryauth.Credential, broadcaster *Broadcaster) (string, error) {
 	tempDir, err := os.MkdirTemp("", "berth-docker-config-*")
 	if err != nil {
 		return "", fmt.Errorf("failed to create temp docker config directory: %w", err)

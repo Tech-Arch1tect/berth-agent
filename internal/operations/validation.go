@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tech-arch1tect/berth-agent/internal/archive"
+	"github.com/tech-arch1tect/berth-agent/internal/registryauth"
 )
 
 var (
@@ -21,7 +22,7 @@ var (
 
 var registryHostPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
 
-func validateRegistryCredential(cred RegistryCredential) error {
+func validateRegistryCredential(cred registryauth.Credential) error {
 	if !registryHostPattern.MatchString(cred.Registry) {
 		return fmt.Errorf("%w: registry %q must be a host name with an optional port", ErrInvalidRegistry, cred.Registry)
 	}

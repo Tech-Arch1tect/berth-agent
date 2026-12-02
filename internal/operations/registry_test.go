@@ -3,6 +3,8 @@ package operations
 import (
 	"errors"
 	"testing"
+
+	"github.com/tech-arch1tect/berth-agent/internal/registryauth"
 )
 
 func TestRegistryCredentialsMustNameAHostAndAPlainUser(t *testing.T) {
@@ -22,7 +24,7 @@ func TestRegistryCredentialsMustNameAHostAndAPlainUser(t *testing.T) {
 		{"ghcr.io", "", false},
 		{"ghcr.io", "user\nother", false},
 	} {
-		err := validateRegistryCredential(RegistryCredential{Registry: test.registry, Username: test.username})
+		err := validateRegistryCredential(registryauth.Credential{Registry: test.registry, Username: test.username})
 		if (err == nil) != test.valid || (err != nil && !errors.Is(err, ErrInvalidRegistry)) {
 			t.Errorf("registry %q user %q: got %v, want valid=%v", test.registry, test.username, err, test.valid)
 		}

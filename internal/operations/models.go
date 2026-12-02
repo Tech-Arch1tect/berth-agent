@@ -4,21 +4,16 @@ import (
 	"time"
 
 	"github.com/tech-arch1tect/berth-agent/internal/backup"
+	"github.com/tech-arch1tect/berth-agent/internal/registryauth"
 )
 
-type RegistryCredential struct {
-	Registry string `json:"registry"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
-
 type OperationRequest struct {
-	Command             string               `json:"command"`
-	Options             []string             `json:"options"`
-	Services            []string             `json:"services"`
-	RegistryCredentials []RegistryCredential `json:"registry_credentials,omitempty"`
-	BackupPassword      string               `json:"backup_password,omitempty"`
-	S3Repository        *backup.S3Repository `json:"s3_repository,omitempty"`
+	Command             string                    `json:"command"`
+	Options             []string                  `json:"options"`
+	Services            []string                  `json:"services"`
+	RegistryCredentials []registryauth.Credential `json:"registry_credentials,omitempty"`
+	BackupPassword      string                    `json:"backup_password,omitempty"`
+	S3Repository        *backup.S3Repository      `json:"s3_repository,omitempty"`
 }
 
 type OperationResponse struct {

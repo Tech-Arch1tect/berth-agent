@@ -1,0 +1,75 @@
+package registryauth
+
+import (
+	"path/filepath"
+	"strings"
+
+	"github.com/distribution/reference"
+)
+
+type Credential struct {
+	Registry     string `json:"registry"`
+	Username     string `json:"username"`
+	Password     string `json:"password"`
+	ImagePattern string `json:"image_pattern"`
+}
+
+func NormaliseRegistry(registry string) string {
+	normalised := strings.ToLower(strings.TrimSpace(registry))
+	normalised = strings.TrimPrefix(normalised, "https://")
+	normalised = strings.TrimPrefix(normalised, "http://")
+	normalised = strings.TrimSuffix(normalised, "/")
+	if normalised == "index.docker.io" || normalised == "registry-1.docker.io" {
+		return "docker.io"
+	}
+	return normalised
+}
+
+func Select(image string, candidates []Credential) *Credential {
+	named, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return nil
+	}
+	registry := reference.Domain(named)
+	names := []string{named.Name(), reference.FamiliarName(named)}
+
+	var best, registryWide *Credential
+	for i := range candidates {
+		candidate := &candidates[i]
+		if NormaliseRegistry(candidate.Registry) != registry {
+			continue
+		}
+		if candidate.ImagePattern == "" {
+			if registryWide == nil {
+				registryWide = candidate
+			}
+			continue
+		}
+		if matchesAny(candidate.ImagePattern, names) && (best == nil || len(candidate.ImagePattern) > len(best.ImagePattern)) {
+			best = candidate
+		}
+	}
+	if best != nil {
+		return best
+	}
+	return registryWide
+}
+
+func RegistryWide(candidates []Credential) []Credential {
+	var wide []Credential
+	for _, candidate := range candidates {
+		if candidate.ImagePattern == "" {
+			wide = append(wide, candidate)
+		}
+	}
+	return wide
+}
+
+func matchesAny(pattern string, names []string) bool {
+	for _, name := range names {
+		if matched, err := filepath.Match(pattern, name); err == nil && matched {
+			return true
+		}
+	}
+	return false
+}

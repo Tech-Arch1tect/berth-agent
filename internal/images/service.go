@@ -9,6 +9,7 @@ import (
 	"github.com/distribution/reference"
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
+	"github.com/tech-arch1tect/berth-agent/internal/registryauth"
 
 	"go.uber.org/zap"
 )
@@ -266,7 +267,7 @@ func (s *Service) checkContainerImage(ctx context.Context, container containerIn
 		)
 	}
 
-	cred := credentialFor(container.stackName, registry, credentials)
+	cred := credentialFor(container.stackName, container.imageName, credentials)
 
 	latestDigest, err := s.registry.ResolveTagDigest(ctx, container.imageName, cred, isInsecure)
 	if err != nil {
@@ -354,30 +355,23 @@ func currentDigestFor(container containerInfo, latestDigest string) string {
 	return first
 }
 
-func credentialFor(stackName, registry string, credentials []RegistryCredential) *RegistryCredential {
-	normalizedRegistry := normalizeRegistry(registry)
+func credentialFor(stackName, imageName string, credentials []RegistryCredential) *RegistryCredential {
+	var candidates []registryauth.Credential
+	var sources []*RegistryCredential
 	for i := range credentials {
-		cred := &credentials[i]
-		if normalizeRegistry(cred.Registry) != normalizedRegistry {
+		if !matchesPattern(credentials[i].StackPattern, stackName) {
 			continue
 		}
-		if !matchesPattern(cred.StackPattern, stackName) {
-			continue
+		candidates = append(candidates, registryauth.Credential{Registry: credentials[i].Registry, ImagePattern: credentials[i].ImagePattern})
+		sources = append(sources, &credentials[i])
+	}
+	selected := registryauth.Select(imageName, candidates)
+	for i := range candidates {
+		if selected == &candidates[i] {
+			return sources[i]
 		}
-		return cred
 	}
 	return nil
-}
-
-func normalizeRegistry(registry string) string {
-	normalized := strings.ToLower(strings.TrimSpace(registry))
-	normalized = strings.TrimPrefix(normalized, "https://")
-	normalized = strings.TrimPrefix(normalized, "http://")
-	normalized = strings.TrimSuffix(normalized, "/")
-	if normalized == "index.docker.io" || normalized == "registry-1.docker.io" {
-		return "docker.io"
-	}
-	return normalized
 }
 
 func matchesPattern(pattern, name string) bool {
