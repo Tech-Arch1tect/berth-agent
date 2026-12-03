@@ -891,7 +891,7 @@ func (s *Service) copyFile(src, dst string) error {
 		return fmt.Errorf("cannot get source file info: %w", err)
 	}
 
-	if err := os.Chmod(dst, sourceInfo.Mode()); err != nil {
+	if err := os.Chmod(dst, sourceInfo.Mode().Perm()); err != nil {
 		return fmt.Errorf("cannot set file permissions: %w", err)
 	}
 
@@ -904,7 +904,7 @@ func (s *Service) copyDirectory(src, dst string) error {
 		return fmt.Errorf("cannot get source directory info: %w", err)
 	}
 
-	if err := os.MkdirAll(dst, sourceInfo.Mode()); err != nil {
+	if err := os.MkdirAll(dst, sourceInfo.Mode().Perm()); err != nil {
 		return fmt.Errorf("cannot create destination directory: %w", err)
 	}
 

@@ -139,7 +139,7 @@ func (h *ZipHandler) Extract(ctx context.Context, opts ExtractOptions, writer Pr
 		}
 
 		if file.FileInfo().IsDir() {
-			if err := os.MkdirAll(path, file.FileInfo().Mode()); err != nil {
+			if err := os.MkdirAll(path, file.FileInfo().Mode().Perm()); err != nil {
 				writer.WriteError(fmt.Sprintf("Failed to create directory %s: %v", path, err))
 			}
 			continue
@@ -161,7 +161,7 @@ func (h *ZipHandler) Extract(ctx context.Context, opts ExtractOptions, writer Pr
 			continue
 		}
 
-		outFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.FileInfo().Mode())
+		outFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.FileInfo().Mode().Perm())
 		if err != nil {
 			reader.Close()
 			writer.WriteError(fmt.Sprintf("Failed to create file %s: %v", path, err))

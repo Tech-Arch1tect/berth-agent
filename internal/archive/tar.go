@@ -161,7 +161,7 @@ func (h *TarHandler) Extract(ctx context.Context, opts ExtractOptions, writer Pr
 		}
 
 		if header.FileInfo().IsDir() {
-			if err := os.MkdirAll(path, header.FileInfo().Mode()); err != nil {
+			if err := os.MkdirAll(path, header.FileInfo().Mode().Perm()); err != nil {
 				writer.WriteError(fmt.Sprintf("Failed to create directory %s: %v", path, err))
 			}
 			continue
@@ -177,7 +177,7 @@ func (h *TarHandler) Extract(ctx context.Context, opts ExtractOptions, writer Pr
 			continue
 		}
 
-		outFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, header.FileInfo().Mode())
+		outFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, header.FileInfo().Mode().Perm())
 		if err != nil {
 			writer.WriteError(fmt.Sprintf("Failed to create file %s: %v", path, err))
 			continue
