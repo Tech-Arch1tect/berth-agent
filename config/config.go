@@ -59,7 +59,7 @@ func NewConfig() *Config {
 		MaxExtractBytes:        int64(getEnvInt("MAX_EXTRACT_MB", 2048)) * 1024 * 1024,
 		BackupPersistenceDir:   getEnv("BACKUP_PERSISTENCE_DIR", "/var/lib/berth-agent/backups"),
 		ComposeGrantsDir:       getEnv("COMPOSE_GRANTS_DIR", "/var/lib/berth-agent/grants"),
-		ComposeGrantTypes:      getEnv("COMPOSE_GRANT_TYPES", "networks,volumes,capabilities,devices"),
+		ComposeGrantTypes:      getEnv("COMPOSE_GRANT_TYPES", "networks,volumes,container_names,capabilities,devices"),
 	}
 }
 

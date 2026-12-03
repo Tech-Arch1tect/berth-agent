@@ -294,6 +294,9 @@ func (e *Evaluator) service(name string, service types.ServiceConfig) {
 	if service.Provider != nil {
 		e.report(name, "provider", service.Provider.Type, "")
 	}
+	if service.ContainerName != "" && !slices.Contains(e.grants.ContainerNames, service.ContainerName) {
+		e.report(name, "container_name", service.ContainerName, KindContainerNames)
+	}
 	if service.Privileged {
 		e.privileged(name, "privileged", "true")
 	}

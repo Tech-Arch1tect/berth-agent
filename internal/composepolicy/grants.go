@@ -12,6 +12,7 @@ import (
 const (
 	KindNetworks       = "networks"
 	KindVolumes        = "volumes"
+	KindContainerNames = "container_names"
 	KindCapabilities   = "capabilities"
 	KindDevices        = "devices"
 	KindHostPaths      = "host_paths"
@@ -33,7 +34,7 @@ const (
 )
 
 var grantKinds = []string{
-	KindNetworks, KindVolumes, KindCapabilities, KindDevices, KindHostPaths,
+	KindNetworks, KindVolumes, KindContainerNames, KindCapabilities, KindDevices, KindHostPaths,
 	KindHostNamespaces, KindDockerSocket, KindPrivileged, KindBuild,
 }
 
@@ -41,6 +42,7 @@ var (
 	ErrInvalidGrants = errors.New("invalid grants")
 
 	resourceNamePattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+	containerIDPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	capabilityNamePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	namespaceValues       = []string{NamespaceNetwork, NamespacePID, NamespaceIPC, NamespaceUTS}
 	buildValues           = []string{BuildSSH, BuildSecrets, BuildHostNetwork}
@@ -54,6 +56,7 @@ type HostPathGrant struct {
 type Grants struct {
 	Networks       []string        `json:"networks"`
 	Volumes        []string        `json:"volumes"`
+	ContainerNames []string        `json:"container_names"`
 	Capabilities   []string        `json:"capabilities"`
 	Devices        []string        `json:"devices"`
 	HostPaths      []HostPathGrant `json:"host_paths"`
@@ -95,6 +98,7 @@ func (g Grants) kindsInUse() []string {
 	used := map[string]bool{
 		KindNetworks:       len(g.Networks) > 0,
 		KindVolumes:        len(g.Volumes) > 0,
+		KindContainerNames: len(g.ContainerNames) > 0,
 		KindCapabilities:   len(g.Capabilities) > 0,
 		KindDevices:        len(g.Devices) > 0,
 		KindHostPaths:      len(g.HostPaths) > 0,
@@ -120,6 +124,9 @@ func (g Grants) withinCeiling(ceiling map[string]bool) Grants {
 	if ceiling[KindVolumes] {
 		effective.Volumes = g.Volumes
 	}
+	if ceiling[KindContainerNames] {
+		effective.ContainerNames = g.ContainerNames
+	}
 	if ceiling[KindCapabilities] {
 		effective.Capabilities = g.Capabilities
 	}
@@ -141,7 +148,7 @@ func (g Grants) withinCeiling(ceiling map[string]bool) Grants {
 }
 
 func (g Grants) withEmptyLists() Grants {
-	for _, list := range []*[]string{&g.Networks, &g.Volumes, &g.Capabilities, &g.Devices, &g.HostNamespaces, &g.Build} {
+	for _, list := range []*[]string{&g.Networks, &g.Volumes, &g.ContainerNames, &g.Capabilities, &g.Devices, &g.HostNamespaces, &g.Build} {
 		if *list == nil {
 			*list = []string{}
 		}
@@ -161,6 +168,11 @@ func (g Grants) validate(ceiling map[string]bool, protected protectedLocations) 
 	for _, name := range append(append([]string{}, g.Networks...), g.Volumes...) {
 		if !resourceNamePattern.MatchString(name) {
 			return fmt.Errorf("%w: %q is not a valid network or volume name", ErrInvalidGrants, name)
+		}
+	}
+	for _, name := range g.ContainerNames {
+		if !resourceNamePattern.MatchString(name) || containerIDPattern.MatchString(name) {
+			return fmt.Errorf("%w: %q is not a valid container name", ErrInvalidGrants, name)
 		}
 	}
 	for _, capability := range g.Capabilities {

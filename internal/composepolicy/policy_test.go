@@ -12,7 +12,7 @@ import (
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 )
 
-const everyGrantType = "networks,volumes,capabilities,devices,host_paths,host_namespaces,docker_socket,privileged,build"
+const everyGrantType = "networks,volumes,container_names,capabilities,devices,host_paths,host_namespaces,docker_socket,privileged,build"
 
 type fixture struct {
 	stacks  string
@@ -124,6 +124,8 @@ func TestComposeFeaturesNeedTheirGrant(t *testing.T) {
 		{name: "external network", service: "networks: [proxy]", top: "networks:\n  proxy:\n    external: true\n", key: "networks.proxy", grant: KindNetworks, lift: Grants{Networks: []string{"proxy"}}},
 		{name: "network by mode", service: "network_mode: proxy", key: "network_mode", grant: KindNetworks, lift: Grants{Networks: []string{"proxy"}}},
 		{name: "foreign volume", service: "volumes: [shared:/data]", top: "volumes:\n  shared:\n    name: other_data\n", key: "volumes.shared", grant: KindVolumes, lift: Grants{Volumes: []string{"other_data"}}},
+		{name: "container name", service: "container_name: proxy", key: "container_name", grant: KindContainerNames, lift: Grants{ContainerNames: []string{"proxy"}}},
+		{name: "container name with the project prefix", service: "container_name: app-web", key: "container_name", grant: KindContainerNames, lift: Grants{ContainerNames: []string{"app-web"}}},
 		{name: "host path volume", service: "volumes: [data:/data]", top: "volumes:\n  data:\n    driver_opts: {type: none, o: bind, device: /srv/data}\n", key: "volumes.data.driver_opts.device", grant: KindHostPaths, lift: Grants{HostPaths: []HostPathGrant{{Path: "/srv/data"}}}},
 		{name: "volume plugin", service: "volumes: [data:/data]", top: "volumes:\n  data:\n    driver: rexray\n", key: "volumes.data.driver", grant: KindPrivileged, lift: Grants{Privileged: true}},
 		{name: "macvlan network", service: "networks: [lan]", top: "networks:\n  lan:\n    driver: macvlan\n", key: "networks.lan.driver", grant: KindPrivileged, lift: Grants{Privileged: true}},
@@ -353,6 +355,9 @@ func TestCeilingLimitsWhatCanBeGrantedAndApplied(t *testing.T) {
 	if err := f.policy.SetGrants("app", Grants{Privileged: true}); !errors.Is(err, ErrInvalidGrants) {
 		t.Fatalf("a grant type outside the ceiling was accepted: %v", err)
 	}
+	if err := f.policy.SetGrants("app", Grants{ContainerNames: []string{"proxy"}}); !errors.Is(err, ErrInvalidGrants) {
+		t.Fatalf("a container name grant outside the ceiling was accepted: %v", err)
+	}
 
 	open := newFixture(t, everyGrantType)
 	if err := open.policy.SetGrants("app", Grants{Privileged: true}); err != nil {
@@ -368,17 +373,19 @@ func TestCeilingLimitsWhatCanBeGrantedAndApplied(t *testing.T) {
 func TestGrantValidation(t *testing.T) {
 	f := newFixture(t, everyGrantType)
 	invalid := map[string]Grants{
-		"relative host path":         {HostPaths: []HostPathGrant{{Path: "srv"}}},
-		"root":                       {HostPaths: []HostPathGrant{{Path: "/"}}},
-		"uncleaned path":             {HostPaths: []HostPathGrant{{Path: "/srv/../etc"}}},
-		"the stack location":         {HostPaths: []HostPathGrant{{Path: f.stacks}}},
-		"a parent of the secrets":    {HostPaths: []HostPathGrant{{Path: filepath.Dir(f.secrets)}}},
-		"inside the backup location": {HostPaths: []HostPathGrant{{Path: filepath.Join(f.backups, "x")}}},
-		"every capability":           {Capabilities: []string{"ALL"}},
-		"device outside /dev":        {Devices: []string{"/etc/passwd"}},
-		"unknown namespace":          {HostNamespaces: []string{"mount"}},
-		"unknown build feature":      {Build: []string{"cache"}},
-		"network name with a slash":  {Networks: []string{"a/b"}},
+		"relative host path":          {HostPaths: []HostPathGrant{{Path: "srv"}}},
+		"root":                        {HostPaths: []HostPathGrant{{Path: "/"}}},
+		"uncleaned path":              {HostPaths: []HostPathGrant{{Path: "/srv/../etc"}}},
+		"the stack location":          {HostPaths: []HostPathGrant{{Path: f.stacks}}},
+		"a parent of the secrets":     {HostPaths: []HostPathGrant{{Path: filepath.Dir(f.secrets)}}},
+		"inside the backup location":  {HostPaths: []HostPathGrant{{Path: filepath.Join(f.backups, "x")}}},
+		"every capability":            {Capabilities: []string{"ALL"}},
+		"device outside /dev":         {Devices: []string{"/etc/passwd"}},
+		"unknown namespace":           {HostNamespaces: []string{"mount"}},
+		"unknown build feature":       {Build: []string{"cache"}},
+		"network name with a slash":   {Networks: []string{"a/b"}},
+		"container ID as a name":      {ContainerNames: []string{"8a6f43d5208b9d457f8400a84f9396ec7eca6737127054af1d6b3885a5f778d9"}},
+		"container name with a slash": {ContainerNames: []string{"a/b"}},
 	}
 	for name, grants := range invalid {
 		if err := f.policy.SetGrants("app", grants); !errors.Is(err, ErrInvalidGrants) {
