@@ -284,22 +284,65 @@ type ImageHistoryLayer struct {
 var ErrStackNotFound = errors.New("stack not found")
 
 type Service struct {
-	stackLocation string
-	commandExec   *docker.CommandExecutor
-	dockerClient  *docker.Client
-	serviceCache  *ComposeModelCache
-	logger        *logging.Logger
+	stackLocation        string
+	secretsLocation      string
+	backupLocation       string
+	backupHelperImage    string
+	backupPersistenceDir string
+	commandExec          *docker.CommandExecutor
+	dockerClient         *docker.Client
+	serviceCache         *ComposeModelCache
+	logger               *logging.Logger
+}
+
+var ErrLeftoverStackData = errors.New("stack name has leftover data")
+
+func (s *Service) leftoversOf(name string) ([]string, error) {
+	var leftovers []string
+	for _, path := range []string{
+		filepath.Join(s.secretsLocation, name),
+		filepath.Join(s.backupPersistenceDir, name),
+		filepath.Join(s.backupPersistenceDir, name+".index.json"),
+	} {
+		if _, err := os.Lstat(path); err == nil {
+			leftovers = append(leftovers, path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if s.backupLocation == "" {
+		return leftovers, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	image, err := s.dockerClient.HelperImage(ctx, s.backupHelperImage)
+	if err != nil {
+		return nil, err
+	}
+	repository := filepath.Join(s.backupLocation, name)
+	probes, err := s.dockerClient.ProbeHostPaths(ctx, image, map[string]string{"berth.stack-create.probe": "true"}, []string{repository})
+	if err != nil {
+		return nil, err
+	}
+	if probe, found := probes[repository]; !found || probe.Type != "missing" {
+		leftovers = append(leftovers, repository)
+	}
+	return leftovers, nil
 }
 
 func NewService(cfg *config.Config, dockerClient *docker.Client, commandExec *docker.CommandExecutor, logger *logging.Logger) *Service {
 	cache := NewComposeModelCache(cfg.StackLocation, commandExec)
 
 	service := &Service{
-		stackLocation: cfg.StackLocation,
-		commandExec:   commandExec,
-		dockerClient:  dockerClient,
-		serviceCache:  cache,
-		logger:        logger.With(zap.String("component", "stack")),
+		stackLocation:        cfg.StackLocation,
+		secretsLocation:      cfg.SecretsLocation,
+		backupLocation:       cfg.BackupLocation,
+		backupHelperImage:    cfg.BackupHelperImage,
+		backupPersistenceDir: cfg.BackupPersistenceDir,
+		commandExec:          commandExec,
+		dockerClient:         dockerClient,
+		serviceCache:         cache,
+		logger:               logger.With(zap.String("component", "stack")),
 	}
 
 	if err := cache.Start(); err != nil {
@@ -380,6 +423,15 @@ func (s *Service) CreateStack(name string) (*Stack, error) {
 	if err := s.commandExec.CheckProjectNameAvailable(name); err != nil {
 		s.logger.Warn("Stack name collides with an existing stack", zap.String("name", name), zap.Error(err))
 		return nil, err
+	}
+
+	leftovers, err := s.leftoversOf(name)
+	if err != nil {
+		return nil, fmt.Errorf("could not check for data left by a removed stack named '%s': %w", name, err)
+	}
+	if len(leftovers) > 0 {
+		s.logger.Warn("Stack name has data left by a removed stack", zap.String("name", name), zap.Strings("paths", leftovers))
+		return nil, fmt.Errorf("%w: '%s' still has secrets or backups from a removed stack; an admin must remove them from the agent host before the name can be used again", ErrLeftoverStackData, name)
 	}
 
 	if err := os.MkdirAll(stackPath, 0755); err != nil {

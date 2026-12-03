@@ -63,7 +63,7 @@ func (h *Handler) CreateStack(c echo.Context) error {
 	stack, err := h.service.CreateStack(req.Name)
 	if err != nil {
 		h.auditService.LogStackEvent(audit.EventStackCreate, c.RealIP(), req.Name, false, err.Error(), nil)
-		if strings.Contains(err.Error(), "already exists") {
+		if strings.Contains(err.Error(), "already exists") || errors.Is(err, ErrLeftoverStackData) {
 			return common.SendConflict(c, err.Error())
 		}
 		return common.SendBadRequest(c, err.Error())
