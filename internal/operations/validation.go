@@ -10,14 +10,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/tech-arch1tect/berth-agent/internal/archive"
 	"github.com/tech-arch1tect/berth-agent/internal/registryauth"
+	"github.com/tech-arch1tect/berth-agent/internal/validation"
 )
 
 var (
-	ErrInvalidCommand     = errors.New("invalid command")
-	ErrInvalidOption      = errors.New("invalid option")
-	ErrInvalidServiceName = errors.New("invalid service name")
-	ErrCommandInjection   = errors.New("command injection detected")
-	ErrInvalidRegistry    = errors.New("invalid registry credential")
+	ErrInvalidCommand   = errors.New("invalid command")
+	ErrInvalidOption    = errors.New("invalid option")
+	ErrCommandInjection = errors.New("command injection detected")
+	ErrInvalidRegistry  = errors.New("invalid registry credential")
 )
 
 var registryHostPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
@@ -122,8 +122,6 @@ var validOptionValues = map[string]map[string]bool{
 	},
 }
 
-var validServiceNameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
-
 var numericValueRegex = regexp.MustCompile(`^\d+$`)
 
 var scaleValueRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*=\d+$`)
@@ -172,7 +170,7 @@ func ValidateOperationRequest(req OperationRequest) error {
 	}
 
 	for _, service := range req.Services {
-		if err := validateServiceName(service); err != nil {
+		if err := validation.ValidateServiceName(service); err != nil {
 			return err
 		}
 	}
@@ -305,26 +303,6 @@ func validateOptions(options []string, validOpts map[string]bool) error {
 		}
 
 		i++
-	}
-
-	return nil
-}
-
-func validateServiceName(name string) error {
-	if name == "" {
-		return ErrInvalidServiceName
-	}
-
-	if len(name) > 64 {
-		return ErrInvalidServiceName
-	}
-
-	if !validServiceNameRegex.MatchString(name) {
-		return ErrInvalidServiceName
-	}
-
-	if containsDangerousChars(name) {
-		return ErrCommandInjection
 	}
 
 	return nil

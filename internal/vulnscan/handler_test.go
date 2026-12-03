@@ -11,6 +11,10 @@ import (
 )
 
 func startScanStatus(t *testing.T, scannerHealth int, stackName string) (int, string) {
+	return startScanWithQuery(t, scannerHealth, stackName, "")
+}
+
+func startScanWithQuery(t *testing.T, scannerHealth int, stackName, query string) (int, string) {
 	t.Helper()
 	scanner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(scannerHealth)
@@ -26,7 +30,7 @@ func startScanStatus(t *testing.T, scannerHealth int, stackName string) (int, st
 		t.Fatal(err)
 	}
 	e := echo.New()
-	request := httptest.NewRequest(http.MethodPost, "/", nil)
+	request := httptest.NewRequest(http.MethodPost, "/"+query, nil)
 	recorder := httptest.NewRecorder()
 	c := e.NewContext(request, recorder)
 	c.SetParamNames("stackName")

@@ -205,7 +205,7 @@ func (s *Service) getStackServiceImages(stackName string, serviceFilter []string
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	args := append([]string{"ps", "-a", "--no-trunc", "--format", "json"}, serviceFilter...)
+	args := append([]string{"ps", "-a", "--no-trunc", "--format", "json", "--"}, serviceFilter...)
 	cmd, err := s.commandExec.ComposeCommand(ctx, stackName, args...)
 	if err != nil {
 		return nil, err

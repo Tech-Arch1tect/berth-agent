@@ -2,6 +2,7 @@ package vulnscan
 
 import (
 	"errors"
+	"fmt"
 	"github.com/tech-arch1tect/berth-agent/internal/common"
 	"github.com/tech-arch1tect/berth-agent/internal/validation"
 	"net/http"
@@ -36,6 +37,9 @@ func (h *Handler) StartScan(c echo.Context) error {
 		serviceFilter = strings.Split(servicesParam, ",")
 		for i := range serviceFilter {
 			serviceFilter[i] = strings.TrimSpace(serviceFilter[i])
+			if err := validation.ValidateServiceName(serviceFilter[i]); err != nil {
+				return common.SendBadRequest(c, fmt.Sprintf("Invalid service name %q", serviceFilter[i]))
+			}
 		}
 	}
 

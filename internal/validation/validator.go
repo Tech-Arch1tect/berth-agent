@@ -8,12 +8,22 @@ import (
 )
 
 var (
-	ErrInvalidStackName  = errors.New("invalid stack name")
-	ErrPathTraversal     = errors.New("path traversal detected")
-	ErrInvalidCharacters = errors.New("invalid characters in input")
+	ErrInvalidStackName   = errors.New("invalid stack name")
+	ErrInvalidServiceName = errors.New("invalid service name")
+	ErrPathTraversal      = errors.New("path traversal detected")
+	ErrInvalidCharacters  = errors.New("invalid characters in input")
 )
 
 var ValidStackNameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
+var validServiceNameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+func ValidateServiceName(name string) error {
+	if !validServiceNameRegex.MatchString(name) {
+		return ErrInvalidServiceName
+	}
+	return nil
+}
 
 func ValidateStackName(name string) error {
 	if name == "" {
