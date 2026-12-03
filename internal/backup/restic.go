@@ -61,6 +61,18 @@ func backupArgs(c Component, stackName, runID, label string) []string {
 	return args
 }
 
+func checkTagValues(components []Component, label string) error {
+	if strings.Contains(label, ",") {
+		return fmt.Errorf("backup label %q contains a comma, which restic would split into separate tags", label)
+	}
+	for _, component := range components {
+		if strings.Contains(component.ID, ",") {
+			return fmt.Errorf("component %q contains a comma, which restic would split into separate tags; rename the path or volume to back it up", component.ID)
+		}
+	}
+	return nil
+}
+
 type resticEvent struct {
 	MessageType         string  `json:"message_type"`
 	PercentDone         float64 `json:"percent_done"`

@@ -106,6 +106,9 @@ func (s *Service) createBackup(ctx context.Context, stackName, stackPath string,
 	if err != nil {
 		return err
 	}
+	if err := checkTagValues(components, opts.Label); err != nil {
+		return err
+	}
 
 	run := &Run{
 		ID:         uuid.New().String(),

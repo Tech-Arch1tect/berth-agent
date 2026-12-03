@@ -180,7 +180,7 @@ func ValidateOperationRequest(req OperationRequest) error {
 
 const maxBackupLabelLength = 100
 
-var backupLabelRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 .,_+()/:'-]*$`)
+var backupLabelRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._+()/:'-]*$`)
 
 func validBackupLabel(label string) bool {
 	if label == "" || len(label) > maxBackupLabelLength {
@@ -208,7 +208,7 @@ func validateCreateBackupRequest(req OperationRequest) error {
 			}
 			i++
 			if !validBackupLabel(strings.TrimSpace(options[i])) {
-				return fmt.Errorf("%w: --label must be at most %d characters of letters, numbers, spaces and . , _ - + ( ) / : ' only", ErrInvalidOption, maxBackupLabelLength)
+				return fmt.Errorf("%w: --label must be at most %d characters of letters, numbers, spaces and . _ - + ( ) / : ' only", ErrInvalidOption, maxBackupLabelLength)
 			}
 		default:
 			return fmt.Errorf("%w: %s", ErrInvalidOption, options[i])

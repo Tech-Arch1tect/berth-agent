@@ -249,26 +249,31 @@ func parseSnapshotTime(primary, fallback string) (time.Time, bool) {
 }
 
 func splitSnapshotTags(tags []string) (runID, label, componentID string, claimed bool, err error) {
-	var runIDs []string
-	hasComponent := false
+	var runIDs, labels, componentIDs []string
 	for _, tag := range tags {
 		switch {
 		case strings.HasPrefix(tag, "run:"):
 			runIDs = append(runIDs, strings.TrimPrefix(tag, "run:"))
 		case strings.HasPrefix(tag, "label:"):
-			label = strings.TrimPrefix(tag, "label:")
+			labels = append(labels, strings.TrimPrefix(tag, "label:"))
 		case strings.HasPrefix(tag, "component:"):
-			hasComponent = true
-			componentID = strings.TrimPrefix(tag, "component:")
+			componentIDs = append(componentIDs, strings.TrimPrefix(tag, "component:"))
 		}
 	}
-	claimed = len(runIDs) > 0 || hasComponent
+	if len(labels) == 1 {
+		label = labels[0]
+	}
+	claimed = len(runIDs) > 0 || len(componentIDs) > 0
 	if !claimed {
 		return "", label, "", false, nil
 	}
-	if len(runIDs) == 0 || !hasComponent || componentID == "" {
+	if len(componentIDs) > 1 || len(labels) > 1 {
+		return "", "", "", true, fmt.Errorf("component and label markers must each appear once")
+	}
+	if len(runIDs) == 0 || len(componentIDs) == 0 || componentIDs[0] == "" {
 		return "", "", "", true, fmt.Errorf("run and component markers are both required")
 	}
+	componentID = componentIDs[0]
 	if len(runIDs) > 1 {
 		for _, candidate := range runIDs[1:] {
 			if candidate != runIDs[0] {

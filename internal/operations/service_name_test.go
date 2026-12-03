@@ -18,3 +18,12 @@ func TestOperationsRefuseServiceNamesThatAreNotNames(t *testing.T) {
 		t.Fatalf("valid names refused: %v", err)
 	}
 }
+
+func TestBackupLabelsCannotContainCommas(t *testing.T) {
+	if !validBackupLabel("nightly (before upgrade): v2") {
+		t.Fatal("ordinary label refused")
+	}
+	if validBackupLabel("hello, run:evil") {
+		t.Fatal("label with a comma accepted")
+	}
+}
