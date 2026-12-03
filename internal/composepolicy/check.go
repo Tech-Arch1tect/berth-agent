@@ -297,6 +297,12 @@ func (e *Evaluator) service(name string, service types.ServiceConfig) {
 	if service.ContainerName != "" && !slices.Contains(e.grants.ContainerNames, service.ContainerName) {
 		e.report(name, "container_name", service.ContainerName, KindContainerNames)
 	}
+	for _, link := range service.ExternalLinks {
+		target, _, _ := strings.Cut(link, ":")
+		if !slices.Contains(e.grants.ExternalLinks, target) {
+			e.report(name, "external_links", target, KindExternalLinks)
+		}
+	}
 	if service.Privileged {
 		e.privileged(name, "privileged", "true")
 	}

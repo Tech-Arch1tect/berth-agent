@@ -13,6 +13,7 @@ const (
 	KindNetworks       = "networks"
 	KindVolumes        = "volumes"
 	KindContainerNames = "container_names"
+	KindExternalLinks  = "external_links"
 	KindCapabilities   = "capabilities"
 	KindDevices        = "devices"
 	KindHostPaths      = "host_paths"
@@ -34,7 +35,7 @@ const (
 )
 
 var grantKinds = []string{
-	KindNetworks, KindVolumes, KindContainerNames, KindCapabilities, KindDevices, KindHostPaths,
+	KindNetworks, KindVolumes, KindContainerNames, KindExternalLinks, KindCapabilities, KindDevices, KindHostPaths,
 	KindHostNamespaces, KindDockerSocket, KindPrivileged, KindBuild,
 }
 
@@ -57,6 +58,7 @@ type Grants struct {
 	Networks       []string        `json:"networks"`
 	Volumes        []string        `json:"volumes"`
 	ContainerNames []string        `json:"container_names"`
+	ExternalLinks  []string        `json:"external_links"`
 	Capabilities   []string        `json:"capabilities"`
 	Devices        []string        `json:"devices"`
 	HostPaths      []HostPathGrant `json:"host_paths"`
@@ -99,6 +101,7 @@ func (g Grants) kindsInUse() []string {
 		KindNetworks:       len(g.Networks) > 0,
 		KindVolumes:        len(g.Volumes) > 0,
 		KindContainerNames: len(g.ContainerNames) > 0,
+		KindExternalLinks:  len(g.ExternalLinks) > 0,
 		KindCapabilities:   len(g.Capabilities) > 0,
 		KindDevices:        len(g.Devices) > 0,
 		KindHostPaths:      len(g.HostPaths) > 0,
@@ -127,6 +130,9 @@ func (g Grants) withinCeiling(ceiling map[string]bool) Grants {
 	if ceiling[KindContainerNames] {
 		effective.ContainerNames = g.ContainerNames
 	}
+	if ceiling[KindExternalLinks] {
+		effective.ExternalLinks = g.ExternalLinks
+	}
 	if ceiling[KindCapabilities] {
 		effective.Capabilities = g.Capabilities
 	}
@@ -148,7 +154,7 @@ func (g Grants) withinCeiling(ceiling map[string]bool) Grants {
 }
 
 func (g Grants) withEmptyLists() Grants {
-	for _, list := range []*[]string{&g.Networks, &g.Volumes, &g.ContainerNames, &g.Capabilities, &g.Devices, &g.HostNamespaces, &g.Build} {
+	for _, list := range []*[]string{&g.Networks, &g.Volumes, &g.ContainerNames, &g.ExternalLinks, &g.Capabilities, &g.Devices, &g.HostNamespaces, &g.Build} {
 		if *list == nil {
 			*list = []string{}
 		}
@@ -170,7 +176,7 @@ func (g Grants) validate(ceiling map[string]bool, protected protectedLocations) 
 			return fmt.Errorf("%w: %q is not a valid network or volume name", ErrInvalidGrants, name)
 		}
 	}
-	for _, name := range g.ContainerNames {
+	for _, name := range append(append([]string{}, g.ContainerNames...), g.ExternalLinks...) {
 		if !resourceNamePattern.MatchString(name) || containerIDPattern.MatchString(name) {
 			return fmt.Errorf("%w: %q is not a valid container name", ErrInvalidGrants, name)
 		}

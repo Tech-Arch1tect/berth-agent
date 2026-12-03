@@ -12,7 +12,7 @@ import (
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 )
 
-const everyGrantType = "networks,volumes,container_names,capabilities,devices,host_paths,host_namespaces,docker_socket,privileged,build"
+const everyGrantType = "networks,volumes,container_names,external_links,capabilities,devices,host_paths,host_namespaces,docker_socket,privileged,build"
 
 type fixture struct {
 	stacks  string
@@ -126,6 +126,8 @@ func TestComposeFeaturesNeedTheirGrant(t *testing.T) {
 		{name: "foreign volume", service: "volumes: [shared:/data]", top: "volumes:\n  shared:\n    name: other_data\n", key: "volumes.shared", grant: KindVolumes, lift: Grants{Volumes: []string{"other_data"}}},
 		{name: "container name", service: "container_name: proxy", key: "container_name", grant: KindContainerNames, lift: Grants{ContainerNames: []string{"proxy"}}},
 		{name: "container name with the project prefix", service: "container_name: app-web", key: "container_name", grant: KindContainerNames, lift: Grants{ContainerNames: []string{"app-web"}}},
+		{name: "external link", service: "external_links: [other-db-1:db]", key: "external_links", grant: KindExternalLinks, lift: Grants{ExternalLinks: []string{"other-db-1"}}},
+		{name: "external link without an alias", service: "external_links: [other-db-1]", key: "external_links", grant: KindExternalLinks, lift: Grants{ExternalLinks: []string{"other-db-1"}}},
 		{name: "host path volume", service: "volumes: [data:/data]", top: "volumes:\n  data:\n    driver_opts: {type: none, o: bind, device: /srv/data}\n", key: "volumes.data.driver_opts.device", grant: KindHostPaths, lift: Grants{HostPaths: []HostPathGrant{{Path: "/srv/data"}}}},
 		{name: "volume plugin", service: "volumes: [data:/data]", top: "volumes:\n  data:\n    driver: rexray\n", key: "volumes.data.driver", grant: KindPrivileged, lift: Grants{Privileged: true}},
 		{name: "macvlan network", service: "networks: [lan]", top: "networks:\n  lan:\n    driver: macvlan\n", key: "networks.lan.driver", grant: KindPrivileged, lift: Grants{Privileged: true}},
@@ -358,6 +360,9 @@ func TestCeilingLimitsWhatCanBeGrantedAndApplied(t *testing.T) {
 	if err := f.policy.SetGrants("app", Grants{ContainerNames: []string{"proxy"}}); !errors.Is(err, ErrInvalidGrants) {
 		t.Fatalf("a container name grant outside the ceiling was accepted: %v", err)
 	}
+	if err := f.policy.SetGrants("app", Grants{ExternalLinks: []string{"db"}}); !errors.Is(err, ErrInvalidGrants) {
+		t.Fatalf("an external link grant outside the ceiling was accepted: %v", err)
+	}
 
 	open := newFixture(t, everyGrantType)
 	if err := open.policy.SetGrants("app", Grants{Privileged: true}); err != nil {
@@ -384,6 +389,7 @@ func TestGrantValidation(t *testing.T) {
 		"unknown namespace":           {HostNamespaces: []string{"mount"}},
 		"unknown build feature":       {Build: []string{"cache"}},
 		"network name with a slash":   {Networks: []string{"a/b"}},
+		"container ID as a link":      {ExternalLinks: []string{"8a6f43d5208b9d457f8400a84f9396ec7eca6737127054af1d6b3885a5f778d9"}},
 		"container ID as a name":      {ContainerNames: []string{"8a6f43d5208b9d457f8400a84f9396ec7eca6737127054af1d6b3885a5f778d9"}},
 		"container name with a slash": {ContainerNames: []string{"a/b"}},
 	}
