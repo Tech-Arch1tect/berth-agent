@@ -6,8 +6,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -17,10 +17,10 @@ func NewTarHandler() *TarHandler {
 	return &TarHandler{}
 }
 
-func (h *TarHandler) Create(ctx context.Context, basePath string, opts CreateOptions, writer ProgressWriter) error {
-	tarFile, err := os.Create(opts.OutputPath)
+func (h *TarHandler) Create(ctx context.Context, root *os.Root, opts CreateOptions, writer ProgressWriter) error {
+	tarFile, err := root.OpenFile(opts.OutputPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0666)
 	if err != nil {
-		return fmt.Errorf("failed to create tar file: %w", err)
+		return fmt.Errorf("failed to create tar file: %w", rootError(opts.OutputPath, err))
 	}
 	defer tarFile.Close()
 
@@ -38,80 +38,43 @@ func (h *TarHandler) Create(ctx context.Context, basePath string, opts CreateOpt
 
 	fileCount := 0
 
-	for _, includePath := range opts.IncludePaths {
-		fullPath := includePath
-
-		err := filepath.Walk(fullPath, func(path string, info os.FileInfo, err error) error {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-			}
-
-			if err != nil {
-				writer.WriteError(fmt.Sprintf("Error accessing %s: %v", path, err))
-				return nil
-			}
-			if path == opts.OutputPath {
-				return nil
-			}
-			if !info.IsDir() && !info.Mode().IsRegular() {
-				writer.WriteStdout(fmt.Sprintf("Skipping %s: not a regular file", path))
-				return nil
-			}
-
-			relPath, _ := filepath.Rel(basePath, path)
-			for _, pattern := range opts.ExcludePatterns {
-				if matched, _ := filepath.Match(pattern, relPath); matched {
-					return nil
-				}
-			}
-
-			header, err := tar.FileInfoHeader(info, "")
-			if err != nil {
-				return err
-			}
-
-			header.Name = relPath
-
-			if err := tarWriter.WriteHeader(header); err != nil {
-				return err
-			}
-
-			if !info.IsDir() {
-				file, err := os.Open(path)
-				if err != nil {
-					return err
-				}
-				defer file.Close()
-
-				_, err = io.Copy(tarWriter, file)
-				if err != nil {
-					return err
-				}
-
-				fileCount++
-				if fileCount%100 == 0 {
-					writer.WriteStdout(fmt.Sprintf("Added %d files to archive...", fileCount))
-				}
-			}
-
-			return nil
-		})
-
+	err = walkIncluded(ctx, root, opts, writer, func(path string, info fs.FileInfo) error {
+		header, err := tar.FileInfoHeader(info, "")
 		if err != nil {
 			return err
 		}
+
+		header.Name = path
+
+		if err := tarWriter.WriteHeader(header); err != nil {
+			return err
+		}
+
+		if !info.IsDir() {
+			if err := copyFromRoot(root, path, tarWriter); err != nil {
+				return err
+			}
+
+			fileCount++
+			if fileCount%100 == 0 {
+				writer.WriteStdout(fmt.Sprintf("Added %d files to archive...", fileCount))
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 
 	writer.WriteStdout(fmt.Sprintf("Archive created with %d files", fileCount))
 	return nil
 }
 
-func (h *TarHandler) Extract(ctx context.Context, opts ExtractOptions, writer ProgressWriter) error {
-	file, err := os.Open(opts.ArchivePath)
+func (h *TarHandler) Extract(ctx context.Context, root *os.Root, opts ExtractOptions, writer ProgressWriter) error {
+	file, err := root.Open(opts.ArchivePath)
 	if err != nil {
-		return fmt.Errorf("failed to open tar file: %w", err)
+		return fmt.Errorf("failed to open tar file: %w", rootError(opts.ArchivePath, err))
 	}
 	defer file.Close()
 
@@ -128,8 +91,8 @@ func (h *TarHandler) Extract(ctx context.Context, opts ExtractOptions, writer Pr
 	}
 
 	if opts.CreateDirs {
-		if err := os.MkdirAll(opts.DestinationPath, 0755); err != nil {
-			return fmt.Errorf("failed to create destination directory: %w", err)
+		if err := root.MkdirAll(opts.DestinationPath, 0755); err != nil {
+			return fmt.Errorf("failed to create destination directory: %w", rootError(opts.DestinationPath, err))
 		}
 	}
 
@@ -154,46 +117,13 @@ func (h *TarHandler) Extract(ctx context.Context, opts ExtractOptions, writer Pr
 			continue
 		}
 
-		path, err := containedPath(opts.DestinationPath, header.Name)
-		if err != nil {
-			writer.WriteError(fmt.Sprintf("Skipping file outside destination: %s", header.Name))
-			continue
-		}
-
-		if header.FileInfo().IsDir() {
-			if err := os.MkdirAll(path, header.FileInfo().Mode().Perm()); err != nil {
-				writer.WriteError(fmt.Sprintf("Failed to create directory %s: %v", path, err))
+		info := header.FileInfo()
+		open := func() (io.ReadCloser, error) { return io.NopCloser(tarReader), nil }
+		if extractEntry(root, opts.DestinationPath, header.Name, info.IsDir(), info.Mode().Perm(), open, opts, writer) {
+			fileCount++
+			if fileCount%100 == 0 {
+				writer.WriteStdout(fmt.Sprintf("Extracted %d files...", fileCount))
 			}
-			continue
-		}
-
-		if _, err := os.Stat(path); err == nil && !opts.Overwrite {
-			writer.WriteStdout(fmt.Sprintf("Skipping existing file: %s", header.Name))
-			continue
-		}
-
-		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-			writer.WriteError(fmt.Sprintf("Failed to create parent directory for %s: %v", path, err))
-			continue
-		}
-
-		outFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, header.FileInfo().Mode().Perm())
-		if err != nil {
-			writer.WriteError(fmt.Sprintf("Failed to create file %s: %v", path, err))
-			continue
-		}
-
-		_, err = io.Copy(outFile, tarReader)
-		outFile.Close()
-
-		if err != nil {
-			writer.WriteError(fmt.Sprintf("Failed to extract file %s: %v", header.Name, err))
-			continue
-		}
-
-		fileCount++
-		if fileCount%100 == 0 {
-			writer.WriteStdout(fmt.Sprintf("Extracted %d files...", fileCount))
 		}
 	}
 

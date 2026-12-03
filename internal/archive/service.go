@@ -36,21 +36,26 @@ func (s *Service) CreateArchive(ctx context.Context, basePath string, opts Creat
 		return fmt.Errorf("output path is required")
 	}
 
-	root, err := filepath.EvalSymlinks(basePath)
+	root, err := os.OpenRoot(basePath)
 	if err != nil {
-		return fmt.Errorf("cannot resolve stack directory: %w", err)
+		return fmt.Errorf("cannot open stack directory: %w", err)
 	}
-	outputPath, err := StackPath(root, opts.OutputPath)
+	defer root.Close()
+
+	outputPath, err := stackRelative(opts.OutputPath)
 	if err != nil {
 		return err
 	}
 	includes := make([]string, 0, len(opts.IncludePaths))
 	for _, include := range opts.IncludePaths {
-		resolved, err := StackPath(root, include)
+		relative, err := stackRelative(include)
 		if err != nil {
 			return err
 		}
-		includes = append(includes, resolved)
+		if _, err := root.Stat(relative); isEscape(err) {
+			return rootError(include, err)
+		}
+		includes = append(includes, relative)
 	}
 
 	opts.OutputPath = outputPath
@@ -69,17 +74,31 @@ func (s *Service) ExtractArchive(ctx context.Context, basePath string, opts Extr
 		opts.DestinationPath = "."
 	}
 
-	archivePath, err := StackPath(basePath, opts.ArchivePath)
+	archivePath, err := stackRelative(opts.ArchivePath)
 	if err != nil {
 		return err
 	}
-	destinationPath, err := StackPath(basePath, opts.DestinationPath)
+	destinationPath, err := stackRelative(opts.DestinationPath)
 	if err != nil {
 		return err
 	}
 
-	if _, err := os.Stat(archivePath); os.IsNotExist(err) {
-		return fmt.Errorf("archive not found: %s", filepath.Base(archivePath))
+	root, err := os.OpenRoot(basePath)
+	if err != nil {
+		return fmt.Errorf("cannot open stack directory: %w", err)
+	}
+	defer root.Close()
+
+	if _, err := root.Stat(archivePath); err != nil {
+		if isEscape(err) {
+			return rootError(opts.ArchivePath, err)
+		}
+		if os.IsNotExist(err) {
+			return fmt.Errorf("archive not found: %s", filepath.Base(archivePath))
+		}
+	}
+	if _, err := root.Stat(destinationPath); isEscape(err) {
+		return rootError(opts.DestinationPath, err)
 	}
 
 	format := s.detectFormat(archivePath)
@@ -93,7 +112,7 @@ func (s *Service) ExtractArchive(ctx context.Context, basePath string, opts Extr
 
 	writer.WriteStdout(fmt.Sprintf("Extracting archive: %s", filepath.Base(archivePath)))
 
-	return handler.Extract(ctx, opts, writer)
+	return handler.Extract(ctx, root, opts, writer)
 }
 
 func (s *Service) detectFormat(archivePath string) string {

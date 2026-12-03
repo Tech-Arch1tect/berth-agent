@@ -34,24 +34,38 @@ func NewService(cfg *config.Config, logger *logging.Logger) *Service {
 	}
 }
 
-func (s *Service) GetComposeConfig(ctx context.Context, stackName string) (*RawComposeConfig, error) {
+func (s *Service) openStack(stackName string) (*os.Root, string, error) {
 	stackPath := filepath.Join(s.stackLocation, stackName)
 
 	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
-		return nil, fmt.Errorf("%w: %s", ErrStackNotFound, stackName)
+		return nil, "", fmt.Errorf("%w: %s", ErrStackNotFound, stackName)
 	}
 
-	composeFile, err := s.findComposeFile(stackPath)
+	root, err := os.OpenRoot(stackPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to open stack directory: %w", err)
+	}
+	return root, stackPath, nil
+}
+
+func (s *Service) GetComposeConfig(ctx context.Context, stackName string) (*RawComposeConfig, error) {
+	root, stackPath, err := s.openStack(stackName)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	composeName, err := s.findComposeFile(stackPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find compose file: %w", err)
 	}
 
 	s.logger.Debug("reading compose file",
 		zap.String("stack", stackName),
-		zap.String("file", composeFile),
+		zap.String("file", composeName),
 	)
 
-	content, err := os.ReadFile(composeFile)
+	content, err := root.ReadFile(composeName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read compose file: %w", err)
 	}
@@ -62,7 +76,7 @@ func (s *Service) GetComposeConfig(ctx context.Context, stackName string) (*RawC
 	}
 
 	result := &RawComposeConfig{
-		ComposeFile: filepath.Base(composeFile),
+		ComposeFile: composeName,
 	}
 
 	if services, ok := rawConfig["services"].(map[string]any); ok {
@@ -89,21 +103,27 @@ func (s *Service) findComposeFile(stackPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(stackPath, files.Main), nil
+	return files.Main, nil
 }
 
 func (s *Service) UpdateCompose(ctx context.Context, stackName string, changes ComposeChanges) error {
-	composeFile, _, modifiedYaml, err := s.renderChanges(stackName, changes)
+	root, stackPath, err := s.openStack(stackName)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	composeName, _, modifiedYaml, err := s.renderChanges(root, stackPath, changes)
 	if err != nil {
 		return err
 	}
 
 	s.logger.Debug("updating compose file",
 		zap.String("stack", stackName),
-		zap.String("file", composeFile),
+		zap.String("file", composeName),
 	)
 
-	if err := os.WriteFile(composeFile, []byte(modifiedYaml), 0644); err != nil {
+	if err := root.WriteFile(composeName, []byte(modifiedYaml), 0644); err != nil {
 		return fmt.Errorf("failed to write compose file: %w", err)
 	}
 
@@ -111,23 +131,23 @@ func (s *Service) UpdateCompose(ctx context.Context, stackName string, changes C
 }
 
 func (s *Service) PreviewCompose(ctx context.Context, stackName string, changes ComposeChanges) (originalYaml, modifiedYaml string, err error) {
-	_, originalYaml, modifiedYaml, err = s.renderChanges(stackName, changes)
+	root, stackPath, err := s.openStack(stackName)
+	if err != nil {
+		return "", "", err
+	}
+	defer root.Close()
+
+	_, originalYaml, modifiedYaml, err = s.renderChanges(root, stackPath, changes)
 	return originalYaml, modifiedYaml, err
 }
 
-func (s *Service) renderChanges(stackName string, changes ComposeChanges) (composeFile, originalYaml, modifiedYaml string, err error) {
-	stackPath := filepath.Join(s.stackLocation, stackName)
-
-	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
-		return "", "", "", fmt.Errorf("%w: %s", ErrStackNotFound, stackName)
-	}
-
-	composeFile, err = s.findComposeFile(stackPath)
+func (s *Service) renderChanges(root *os.Root, stackPath string, changes ComposeChanges) (composeName, originalYaml, modifiedYaml string, err error) {
+	composeName, err = s.findComposeFile(stackPath)
 	if err != nil {
 		return "", "", "", fmt.Errorf("failed to find compose file: %w", err)
 	}
 
-	content, err := os.ReadFile(composeFile)
+	content, err := root.ReadFile(composeName)
 	if err != nil {
 		return "", "", "", fmt.Errorf("failed to read compose file: %w", err)
 	}
@@ -151,11 +171,11 @@ func (s *Service) renderChanges(stackName string, changes ComposeChanges) (compo
 
 	modifiedYaml = addBlankLinesBetweenSections(buf.String())
 
-	if err := s.validateComposeYaml(stackPath, filepath.Base(composeFile), modifiedYaml); err != nil {
+	if err := s.validateComposeYaml(stackPath, composeName, modifiedYaml); err != nil {
 		return "", "", "", err
 	}
 
-	return composeFile, string(content), modifiedYaml, nil
+	return composeName, string(content), modifiedYaml, nil
 }
 
 var serviceDefRegex = regexp.MustCompile(`(?m)^  [a-zA-Z][a-zA-Z0-9_-]*:\s*$`)

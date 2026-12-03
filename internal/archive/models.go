@@ -2,6 +2,7 @@ package archive
 
 import (
 	"context"
+	"os"
 )
 
 type CreateOptions struct {
@@ -26,6 +27,6 @@ type ProgressWriter interface {
 }
 
 type ArchiveHandler interface {
-	Create(ctx context.Context, basePath string, opts CreateOptions, writer ProgressWriter) error
-	Extract(ctx context.Context, opts ExtractOptions, writer ProgressWriter) error
+	Create(ctx context.Context, root *os.Root, opts CreateOptions, writer ProgressWriter) error
+	Extract(ctx context.Context, root *os.Root, opts ExtractOptions, writer ProgressWriter) error
 }

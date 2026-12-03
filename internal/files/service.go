@@ -1,10 +1,13 @@
 package files
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -39,131 +42,184 @@ func NewService(cfg *config.Config, logger *logging.Logger) *Service {
 	}
 }
 
-func (s *Service) validateStackPath(stackName, relativePath string) (string, error) {
+func (s *Service) openStack(stackName string) (*os.Root, string, error) {
 	stackPath, err := validation.SanitizeStackPath(s.stackLocation, stackName)
 	if err != nil {
-		return "", fmt.Errorf("invalid stack name '%s': %w", stackName, err)
+		return nil, "", fmt.Errorf("invalid stack name '%s': %w", stackName, err)
 	}
 
-	if _, err := os.Stat(stackPath); os.IsNotExist(err) {
-		return "", fmt.Errorf("stack '%s' not found", stackName)
-	}
-
-	realStackPath, err := filepath.EvalSymlinks(stackPath)
+	root, err := os.OpenRoot(stackPath)
 	if err != nil {
-		return "", fmt.Errorf("cannot resolve stack path: %w", err)
+		if os.IsNotExist(err) {
+			return nil, "", fmt.Errorf("stack '%s' not found", stackName)
+		}
+		return nil, "", fmt.Errorf("cannot open stack directory: %w", err)
 	}
 
-	if relativePath == "" || relativePath == "/" {
-		return realStackPath, nil
+	return root, stackPath, nil
+}
+
+func (s *Service) resolve(stackPath, stackName, requested string) (string, string, error) {
+	trimmed := strings.TrimLeft(requested, "/")
+	if trimmed == "" {
+		return ".", stackPath, nil
 	}
 
-	relativePath = strings.TrimPrefix(relativePath, "/")
-
-	cleanPath := filepath.Clean(relativePath)
-	if strings.Contains(cleanPath, "..") {
+	rel := filepath.Clean(trimmed)
+	if strings.Contains(rel, "..") {
 		s.logger.Warn("path traversal attempt detected",
 			zap.String("stack", stackName),
-			zap.String("requested_path", relativePath),
-			zap.String("clean_path", cleanPath),
+			zap.String("requested_path", requested),
+			zap.String("clean_path", rel),
 		)
-		return "", errors.New("path traversal not allowed")
+		return "", "", errors.New("path traversal not allowed")
 	}
 
-	fullPath := filepath.Join(realStackPath, cleanPath)
-
-	relativeCheck, err := filepath.Rel(realStackPath, fullPath)
-	if err != nil || strings.HasPrefix(relativeCheck, "..") {
-		s.logger.Warn("path outside stack directory attempted",
-			zap.String("stack", stackName),
-			zap.String("requested_path", relativePath),
-			zap.String("full_path", fullPath),
-		)
-		return "", errors.New("path outside stack directory")
-	}
-
-	resolvedPath, err := s.resolveAndValidatePath(fullPath, realStackPath)
-	if err != nil {
-		s.logger.Warn("symlink escape attempt detected",
-			zap.String("stack", stackName),
-			zap.String("requested_path", relativePath),
-			zap.String("full_path", fullPath),
-			zap.Error(err),
-		)
-		return "", errors.New("path resolves outside stack directory")
-	}
-
-	return resolvedPath, nil
+	return rel, filepath.Join(stackPath, rel), nil
 }
 
-func (s *Service) validateStackSubpath(stackName, relativePath, action string) (string, error) {
-	fullPath, err := s.validateStackPath(stackName, relativePath)
+func (s *Service) resolveSubpath(root *os.Root, stackPath, stackName, requested, action string) (string, string, error) {
+	rel, fullPath, err := s.resolve(stackPath, stackName, requested)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	root, err := s.validateStackPath(stackName, "")
-	if err != nil {
-		return "", err
+	if isStackRoot(root, rel) {
+		return "", "", fmt.Errorf("%w of %s", ErrStackRootPath, action)
 	}
-	if fullPath == root {
-		return "", fmt.Errorf("%w of %s", ErrStackRootPath, action)
-	}
-	return fullPath, nil
+	return rel, fullPath, nil
 }
 
-func (s *Service) validateRecursiveTarget(stackName, relativePath string, recursive bool, action string) (string, error) {
+func isStackRoot(root *os.Root, rel string) bool {
+	if rel == "." {
+		return true
+	}
+	target, err := root.Stat(rel)
+	if err != nil {
+		return false
+	}
+	base, err := root.Stat(".")
+	if err != nil {
+		return false
+	}
+	return os.SameFile(base, target)
+}
+
+func (s *Service) openTarget(stackName, requested string) (*os.Root, string, string, error) {
+	root, stackPath, err := s.openStack(stackName)
+	if err != nil {
+		return nil, "", "", err
+	}
+	rel, fullPath, err := s.resolve(stackPath, stackName, requested)
+	if err != nil {
+		_ = root.Close()
+		return nil, "", "", err
+	}
+	return root, rel, fullPath, nil
+}
+
+func (s *Service) openSubtarget(stackName, requested, action string) (*os.Root, string, string, error) {
+	root, stackPath, err := s.openStack(stackName)
+	if err != nil {
+		return nil, "", "", err
+	}
+	rel, fullPath, err := s.resolveSubpath(root, stackPath, stackName, requested, action)
+	if err != nil {
+		_ = root.Close()
+		return nil, "", "", err
+	}
+	return root, rel, fullPath, nil
+}
+
+func (s *Service) openRecursiveTarget(stackName, requested string, recursive bool, action string) (*os.Root, string, string, error) {
 	if recursive {
-		return s.validateStackSubpath(stackName, relativePath, action)
+		return s.openSubtarget(stackName, requested, action)
 	}
-	return s.validateStackPath(stackName, relativePath)
+	return s.openTarget(stackName, requested)
 }
 
-func (s *Service) resolveAndValidatePath(targetPath, boundary string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(targetPath)
-	if err == nil {
-		if !isWithinDirectory(resolved, boundary) {
-			return "", fmt.Errorf("resolved path %s is outside boundary %s", resolved, boundary)
-		}
-		return resolved, nil
-	}
-	if !os.IsNotExist(err) {
-		return "", fmt.Errorf("cannot resolve path: %w", err)
-	}
-
-	current := targetPath
-	var trailing []string
-	for {
-		trailing = append([]string{filepath.Base(current)}, trailing...)
-		current = filepath.Dir(current)
-
-		resolved, err := filepath.EvalSymlinks(current)
-		if err == nil {
-			if !isWithinDirectory(resolved, boundary) {
-				return "", fmt.Errorf("resolved ancestor %s is outside boundary %s", resolved, boundary)
-			}
-			return filepath.Join(append([]string{resolved}, trailing...)...), nil
-		}
-		if !os.IsNotExist(err) {
-			return "", fmt.Errorf("cannot resolve path: %w", err)
-		}
-
-		if current == "/" || current == "." {
-			return "", fmt.Errorf("no existing ancestor found for path")
-		}
-	}
-}
-
-func isWithinDirectory(path, directory string) bool {
-	return path == directory || strings.HasPrefix(path, directory+string(os.PathSeparator))
-}
-
-func (s *Service) ListDirectory(stackName, path string) (*DirectoryListing, error) {
-	fullPath, err := s.validateStackPath(stackName, path)
+func readDirectory(root *os.Root, rel string) ([]fs.DirEntry, error) {
+	dir, err := root.Open(rel)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = dir.Close() }()
+	return dir.ReadDir(-1)
+}
 
-	stat, err := os.Stat(fullPath)
+func createTempFile(root *os.Root, rel string, mode os.FileMode) (*os.File, string, error) {
+	dir, base := filepath.Split(rel)
+	if len(base) > 200 {
+		base = base[:200]
+	}
+	for range 16 {
+		var suffix [8]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return nil, "", err
+		}
+		tempPath := dir + "." + base + "." + hex.EncodeToString(suffix[:]) + ".tmp"
+		file, err := root.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		if err == nil {
+			return file, tempPath, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, "", err
+		}
+	}
+	return nil, "", fmt.Errorf("cannot create a unique temporary file for %s", rel)
+}
+
+var errOutsideStack = errors.New("path resolves outside stack directory")
+
+func mapRootEscape(err error) error {
+	if err != nil && strings.Contains(err.Error(), "path escapes from parent") {
+		return errOutsideStack
+	}
+	return err
+}
+
+func resolveFileLink(root *os.Root, rel string) (string, error) {
+	for range 40 {
+		info, err := root.Lstat(rel)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return rel, nil
+			}
+			return "", fmt.Errorf("cannot resolve path: %w", err)
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			return rel, nil
+		}
+
+		target, err := root.Readlink(rel)
+		if err != nil {
+			return "", fmt.Errorf("cannot resolve path: %w", err)
+		}
+		if filepath.IsAbs(target) {
+			target, err = filepath.Rel(root.Name(), target)
+			if err != nil {
+				return "", errOutsideStack
+			}
+		} else {
+			target = filepath.Join(filepath.Dir(rel), target)
+		}
+
+		rel = filepath.Clean(target)
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return "", errOutsideStack
+		}
+	}
+	return "", errors.New("cannot resolve path: too many levels of symbolic links")
+}
+
+func (s *Service) ListDirectory(stackName, path string) (_ *DirectoryListing, err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, rel, fullPath, err := s.openTarget(stackName, path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+
+	stat, err := root.Stat(rel)
 	if err != nil {
 		if os.IsNotExist(err) {
 			s.logger.Error("directory not found",
@@ -194,7 +250,7 @@ func (s *Service) ListDirectory(stackName, path string) (*DirectoryListing, erro
 		return nil, fmt.Errorf("path is not a directory: %s", path)
 	}
 
-	entries, err := os.ReadDir(fullPath)
+	entries, err := readDirectory(root, rel)
 	if err != nil {
 		s.logger.Error("cannot read directory",
 			zap.String("operation", "list_directory"),
@@ -271,13 +327,15 @@ func (s *Service) ListDirectory(stackName, path string) (*DirectoryListing, erro
 	}, nil
 }
 
-func (s *Service) ReadFile(stackName, path string) (*FileContent, error) {
-	fullPath, err := s.validateStackPath(stackName, path)
+func (s *Service) ReadFile(stackName, path string) (_ *FileContent, err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, rel, fullPath, err := s.openTarget(stackName, path)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = root.Close() }()
 
-	stat, err := os.Stat(fullPath)
+	stat, err := root.Stat(rel)
 	if err != nil {
 		if os.IsNotExist(err) {
 			s.logger.Error("file not found",
@@ -320,7 +378,7 @@ func (s *Service) ReadFile(stackName, path string) (*FileContent, error) {
 		return nil, errors.New("file too large (>10MB)")
 	}
 
-	content, err := os.ReadFile(fullPath)
+	content, err := root.ReadFile(rel)
 	if err != nil {
 		s.logger.Error("cannot read file",
 			zap.String("operation", "read_file"),
@@ -359,13 +417,15 @@ func (s *Service) ReadFile(stackName, path string) (*FileContent, error) {
 	}, nil
 }
 
-func (s *Service) OpenFile(stackName, path string) (*os.File, os.FileInfo, error) {
-	fullPath, err := s.validateStackPath(stackName, path)
+func (s *Service) OpenFile(stackName, path string) (_ *os.File, _ os.FileInfo, err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, rel, _, err := s.openTarget(stackName, path)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer func() { _ = root.Close() }()
 
-	stat, err := os.Stat(fullPath)
+	stat, err := root.Stat(rel)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil, fmt.Errorf("file not found: %s", path)
@@ -386,15 +446,22 @@ func (s *Service) OpenFile(stackName, path string) (*os.File, os.FileInfo, error
 		return nil, nil, fmt.Errorf("file too large (>%dMB)", s.maxDownload/(1024*1024))
 	}
 
-	file, err := os.Open(fullPath)
+	file, err := root.Open(rel)
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot read file: %w", err)
 	}
 	return file, stat, nil
 }
 
-func (s *Service) WriteFile(stackName string, req WriteFileRequest) error {
-	fullPath, err := s.validateStackPath(stackName, req.Path)
+func (s *Service) WriteFile(stackName string, req WriteFileRequest) (err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, rel, fullPath, err := s.openTarget(stackName, req.Path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	rel, err = resolveFileLink(root, rel)
 	if err != nil {
 		return err
 	}
@@ -416,8 +483,8 @@ func (s *Service) WriteFile(stackName string, req WriteFileRequest) error {
 		content = []byte(req.Content)
 	}
 
-	dir := filepath.Dir(fullPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	dir := filepath.Dir(rel)
+	if err := root.MkdirAll(dir, 0755); err != nil {
 		s.logger.Error("cannot create parent directory",
 			zap.String("operation", "write_file"),
 			zap.String("stack", stackName),
@@ -444,8 +511,17 @@ func (s *Service) WriteFile(stackName string, req WriteFileRequest) error {
 		fileMode = parsed
 	}
 
-	tempPath := fullPath + ".tmp"
-	if err := os.WriteFile(tempPath, content, fileMode); err != nil {
+	tempFile, tempPath, err := createTempFile(root, rel, fileMode)
+	if err == nil {
+		_, err = tempFile.Write(content)
+		if closeErr := tempFile.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			_ = root.Remove(tempPath)
+		}
+	}
+	if err != nil {
 		s.logger.Error("cannot write file",
 			zap.String("operation", "write_file"),
 			zap.String("stack", stackName),
@@ -457,8 +533,8 @@ func (s *Service) WriteFile(stackName string, req WriteFileRequest) error {
 		return fmt.Errorf("cannot write file: %w", err)
 	}
 
-	if err := os.Rename(tempPath, fullPath); err != nil {
-		_ = os.Remove(tempPath)
+	if err := root.Rename(tempPath, rel); err != nil {
+		_ = root.Remove(tempPath)
 		s.logger.Error("cannot move file into place",
 			zap.String("operation", "write_file"),
 			zap.String("stack", stackName),
@@ -480,7 +556,7 @@ func (s *Service) WriteFile(stackName string, req WriteFileRequest) error {
 			gid = int(*req.GroupID)
 		}
 
-		if err := os.Chown(fullPath, uid, gid); err != nil {
+		if err := root.Chown(rel, uid, gid); err != nil {
 			s.logger.Error("cannot change ownership",
 				zap.String("operation", "write_file"),
 				zap.String("stack", stackName),
@@ -506,11 +582,13 @@ func (s *Service) WriteFile(stackName string, req WriteFileRequest) error {
 	return nil
 }
 
-func (s *Service) CreateDirectory(stackName string, req CreateDirectoryRequest) error {
-	fullPath, err := s.validateStackPath(stackName, req.Path)
+func (s *Service) CreateDirectory(stackName string, req CreateDirectoryRequest) (err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, rel, fullPath, err := s.openTarget(stackName, req.Path)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = root.Close() }()
 
 	dirMode := os.FileMode(0755)
 	if req.Mode != nil {
@@ -528,7 +606,7 @@ func (s *Service) CreateDirectory(stackName string, req CreateDirectoryRequest) 
 		dirMode = parsed
 	}
 
-	if err := os.MkdirAll(fullPath, dirMode); err != nil {
+	if err := root.MkdirAll(rel, dirMode); err != nil {
 		s.logger.Error("cannot create directory",
 			zap.String("operation", "create_directory"),
 			zap.String("stack", stackName),
@@ -550,7 +628,7 @@ func (s *Service) CreateDirectory(stackName string, req CreateDirectoryRequest) 
 			gid = int(*req.GroupID)
 		}
 
-		if err := os.Chown(fullPath, uid, gid); err != nil {
+		if err := root.Chown(rel, uid, gid); err != nil {
 			s.logger.Error("cannot change ownership",
 				zap.String("operation", "create_directory"),
 				zap.String("stack", stackName),
@@ -575,13 +653,15 @@ func (s *Service) CreateDirectory(stackName string, req CreateDirectoryRequest) 
 	return nil
 }
 
-func (s *Service) GetDirectoryStats(stackName string, req DirectoryStatsRequest) (*DirectoryStats, error) {
-	fullPath, err := s.validateStackPath(stackName, req.Path)
+func (s *Service) GetDirectoryStats(stackName string, req DirectoryStatsRequest) (_ *DirectoryStats, err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, rel, _, err := s.openTarget(stackName, req.Path)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = root.Close() }()
 
-	entries, err := os.ReadDir(fullPath)
+	entries, err := readDirectory(root, rel)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read directory: %w", err)
 	}
@@ -647,13 +727,15 @@ func (s *Service) GetDirectoryStats(stackName string, req DirectoryStatsRequest)
 	}, nil
 }
 
-func (s *Service) Delete(stackName string, req DeleteRequest) error {
-	fullPath, err := s.validateStackSubpath(stackName, req.Path, "a delete")
+func (s *Service) Delete(stackName string, req DeleteRequest) (err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, rel, fullPath, err := s.openSubtarget(stackName, req.Path, "a delete")
 	if err != nil {
 		return err
 	}
+	defer func() { _ = root.Close() }()
 
-	stat, err := os.Stat(fullPath)
+	stat, err := root.Lstat(rel)
 	if err != nil {
 		if os.IsNotExist(err) {
 			s.logger.Debug("path already deleted",
@@ -677,7 +759,7 @@ func (s *Service) Delete(stackName string, req DeleteRequest) error {
 	isDirectory := stat.IsDir()
 
 	if isDirectory {
-		if err := os.RemoveAll(fullPath); err != nil {
+		if err := root.RemoveAll(rel); err != nil {
 			s.logger.Error("cannot delete directory",
 				zap.String("operation", "delete"),
 				zap.String("stack", stackName),
@@ -688,7 +770,7 @@ func (s *Service) Delete(stackName string, req DeleteRequest) error {
 			return fmt.Errorf("cannot delete directory: %w", err)
 		}
 	} else {
-		if err := os.Remove(fullPath); err != nil {
+		if err := root.Remove(rel); err != nil {
 			s.logger.Error("cannot delete file",
 				zap.String("operation", "delete"),
 				zap.String("stack", stackName),
@@ -711,18 +793,25 @@ func (s *Service) Delete(stackName string, req DeleteRequest) error {
 	return nil
 }
 
-func (s *Service) Rename(stackName string, req RenameRequest) error {
-	oldFullPath, err := s.validateStackSubpath(stackName, req.OldPath, "a rename")
+func (s *Service) Rename(stackName string, req RenameRequest) (err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, stackPath, err := s.openStack(stackName)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	oldRel, oldFullPath, err := s.resolveSubpath(root, stackPath, stackName, req.OldPath, "a rename")
 	if err != nil {
 		return fmt.Errorf("invalid source path: %w", err)
 	}
 
-	newFullPath, err := s.validateStackSubpath(stackName, req.NewPath, "a rename")
+	newRel, newFullPath, err := s.resolveSubpath(root, stackPath, stackName, req.NewPath, "a rename")
 	if err != nil {
 		return fmt.Errorf("invalid destination path: %w", err)
 	}
 
-	if _, err := os.Stat(oldFullPath); os.IsNotExist(err) {
+	if _, err := root.Lstat(oldRel); os.IsNotExist(err) {
 		s.logger.Error("source path not found for rename",
 			zap.String("operation", "rename"),
 			zap.String("stack", stackName),
@@ -732,7 +821,7 @@ func (s *Service) Rename(stackName string, req RenameRequest) error {
 		return fmt.Errorf("source path not found: %s", req.OldPath)
 	}
 
-	if _, err := os.Stat(newFullPath); err == nil {
+	if _, err := root.Lstat(newRel); err == nil {
 		s.logger.Error("destination path already exists",
 			zap.String("operation", "rename"),
 			zap.String("stack", stackName),
@@ -742,8 +831,8 @@ func (s *Service) Rename(stackName string, req RenameRequest) error {
 		return fmt.Errorf("destination path already exists: %s", req.NewPath)
 	}
 
-	dir := filepath.Dir(newFullPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	dir := filepath.Dir(newRel)
+	if err := root.MkdirAll(dir, 0755); err != nil {
 		s.logger.Error("cannot create destination directory for rename",
 			zap.String("operation", "rename"),
 			zap.String("stack", stackName),
@@ -754,7 +843,7 @@ func (s *Service) Rename(stackName string, req RenameRequest) error {
 		return fmt.Errorf("cannot create destination directory: %w", err)
 	}
 
-	if err := os.Rename(oldFullPath, newFullPath); err != nil {
+	if err := root.Rename(oldRel, newRel); err != nil {
 		s.logger.Error("cannot rename path",
 			zap.String("operation", "rename"),
 			zap.String("stack", stackName),
@@ -779,18 +868,25 @@ func (s *Service) Rename(stackName string, req RenameRequest) error {
 	return nil
 }
 
-func (s *Service) Copy(stackName string, req CopyRequest) error {
-	sourceFullPath, err := s.validateStackSubpath(stackName, req.SourcePath, "a copy")
+func (s *Service) Copy(stackName string, req CopyRequest) (err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, stackPath, err := s.openStack(stackName)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	sourceRel, sourceFullPath, err := s.resolveSubpath(root, stackPath, stackName, req.SourcePath, "a copy")
 	if err != nil {
 		return fmt.Errorf("invalid source path: %w", err)
 	}
 
-	targetFullPath, err := s.validateStackSubpath(stackName, req.TargetPath, "a copy")
+	targetRel, targetFullPath, err := s.resolveSubpath(root, stackPath, stackName, req.TargetPath, "a copy")
 	if err != nil {
 		return fmt.Errorf("invalid target path: %w", err)
 	}
 
-	sourceStat, err := os.Stat(sourceFullPath)
+	sourceStat, err := root.Stat(sourceRel)
 	if err != nil {
 		if os.IsNotExist(err) {
 			s.logger.Error("source path not found for copy",
@@ -811,7 +907,7 @@ func (s *Service) Copy(stackName string, req CopyRequest) error {
 		return fmt.Errorf("cannot access source path: %w", err)
 	}
 
-	if _, err := os.Stat(targetFullPath); err == nil {
+	if _, err := root.Lstat(targetRel); err == nil {
 		s.logger.Error("target path already exists",
 			zap.String("operation", "copy"),
 			zap.String("stack", stackName),
@@ -821,8 +917,8 @@ func (s *Service) Copy(stackName string, req CopyRequest) error {
 		return fmt.Errorf("target path already exists: %s", req.TargetPath)
 	}
 
-	dir := filepath.Dir(targetFullPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	dir := filepath.Dir(targetRel)
+	if err := root.MkdirAll(dir, 0755); err != nil {
 		s.logger.Error("cannot create target directory for copy",
 			zap.String("operation", "copy"),
 			zap.String("stack", stackName),
@@ -837,9 +933,9 @@ func (s *Service) Copy(stackName string, req CopyRequest) error {
 
 	var copyErr error
 	if isDirectory {
-		copyErr = s.copyDirectory(sourceFullPath, targetFullPath)
+		copyErr = s.copyDirectory(root, sourceRel, targetRel)
 	} else {
-		copyErr = s.copyFile(sourceFullPath, targetFullPath)
+		copyErr = s.copyFile(root, sourceRel, targetRel)
 	}
 
 	if copyErr != nil {
@@ -869,14 +965,19 @@ func (s *Service) Copy(stackName string, req CopyRequest) error {
 	return nil
 }
 
-func (s *Service) copyFile(src, dst string) error {
-	sourceFile, err := os.Open(src)
+func (s *Service) copyFile(root *os.Root, src, dst string) error {
+	sourceFile, err := root.Open(src)
 	if err != nil {
 		return fmt.Errorf("cannot open source file: %w", err)
 	}
 	defer func() { _ = sourceFile.Close() }()
 
-	destFile, err := os.Create(dst)
+	sourceInfo, err := sourceFile.Stat()
+	if err != nil {
+		return fmt.Errorf("cannot get source file info: %w", err)
+	}
+
+	destFile, err := root.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return fmt.Errorf("cannot create destination file: %w", err)
 	}
@@ -886,29 +987,24 @@ func (s *Service) copyFile(src, dst string) error {
 		return fmt.Errorf("cannot copy file: %w", err)
 	}
 
-	sourceInfo, err := os.Stat(src)
-	if err != nil {
-		return fmt.Errorf("cannot get source file info: %w", err)
-	}
-
-	if err := os.Chmod(dst, sourceInfo.Mode().Perm()); err != nil {
+	if err := destFile.Chmod(sourceInfo.Mode().Perm()); err != nil {
 		return fmt.Errorf("cannot set file permissions: %w", err)
 	}
 
 	return nil
 }
 
-func (s *Service) copyDirectory(src, dst string) error {
-	sourceInfo, err := os.Stat(src)
+func (s *Service) copyDirectory(root *os.Root, src, dst string) error {
+	sourceInfo, err := root.Stat(src)
 	if err != nil {
 		return fmt.Errorf("cannot get source directory info: %w", err)
 	}
 
-	if err := os.MkdirAll(dst, sourceInfo.Mode().Perm()); err != nil {
+	if err := root.MkdirAll(dst, sourceInfo.Mode().Perm()); err != nil {
 		return fmt.Errorf("cannot create destination directory: %w", err)
 	}
 
-	entries, err := os.ReadDir(src)
+	entries, err := readDirectory(root, src)
 	if err != nil {
 		return fmt.Errorf("cannot read source directory: %w", err)
 	}
@@ -925,11 +1021,11 @@ func (s *Service) copyDirectory(src, dst string) error {
 		dstPath := filepath.Join(dst, entry.Name())
 
 		if entry.IsDir() {
-			if err := s.copyDirectory(srcPath, dstPath); err != nil {
+			if err := s.copyDirectory(root, srcPath, dstPath); err != nil {
 				return err
 			}
 		} else {
-			if err := s.copyFile(srcPath, dstPath); err != nil {
+			if err := s.copyFile(root, srcPath, dstPath); err != nil {
 				return err
 			}
 		}
@@ -938,8 +1034,15 @@ func (s *Service) copyDirectory(src, dst string) error {
 	return nil
 }
 
-func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size int64, mode *string, ownerID *uint32, groupID *uint32) error {
-	fullPath, err := s.validateStackPath(stackName, path)
+func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size int64, mode *string, ownerID *uint32, groupID *uint32) (err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, rel, fullPath, err := s.openTarget(stackName, path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	rel, err = resolveFileLink(root, rel)
 	if err != nil {
 		return err
 	}
@@ -955,8 +1058,8 @@ func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size 
 		return fmt.Errorf("file too large (>%dMB)", s.maxUpload/(1024*1024))
 	}
 
-	dir := filepath.Dir(fullPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	dir := filepath.Dir(rel)
+	if err := root.MkdirAll(dir, 0755); err != nil {
 		s.logger.Error("cannot create directory for upload",
 			zap.String("operation", "upload_file"),
 			zap.String("stack", stackName),
@@ -967,8 +1070,7 @@ func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size 
 		return fmt.Errorf("cannot create directory: %w", err)
 	}
 
-	tempPath := fullPath + ".tmp"
-	destFile, err := os.Create(tempPath)
+	destFile, tempPath, err := createTempFile(root, rel, 0o666)
 	if err != nil {
 		s.logger.Error("cannot create upload file",
 			zap.String("operation", "upload_file"),
@@ -982,7 +1084,7 @@ func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size 
 	defer func() { _ = destFile.Close() }()
 
 	if _, err := io.Copy(destFile, src); err != nil {
-		_ = os.Remove(tempPath)
+		_ = root.Remove(tempPath)
 		s.logger.Error("cannot write uploaded file",
 			zap.String("operation", "upload_file"),
 			zap.String("stack", stackName),
@@ -994,7 +1096,7 @@ func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size 
 	}
 
 	if err := destFile.Close(); err != nil {
-		_ = os.Remove(tempPath)
+		_ = root.Remove(tempPath)
 		s.logger.Error("cannot close uploaded file",
 			zap.String("operation", "upload_file"),
 			zap.String("stack", stackName),
@@ -1005,8 +1107,8 @@ func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size 
 		return fmt.Errorf("cannot close file: %w", err)
 	}
 
-	if err := os.Rename(tempPath, fullPath); err != nil {
-		_ = os.Remove(tempPath)
+	if err := root.Rename(tempPath, rel); err != nil {
+		_ = root.Remove(tempPath)
 		s.logger.Error("cannot move uploaded file into place",
 			zap.String("operation", "upload_file"),
 			zap.String("stack", stackName),
@@ -1029,7 +1131,7 @@ func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size 
 			)
 			return fmt.Errorf("invalid file mode: %w", err)
 		}
-		if err := os.Chmod(fullPath, parsed); err != nil {
+		if err := root.Chmod(rel, parsed); err != nil {
 			s.logger.Error("cannot set permissions on uploaded file",
 				zap.String("operation", "upload_file"),
 				zap.String("stack", stackName),
@@ -1052,7 +1154,7 @@ func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size 
 			gid = int(*groupID)
 		}
 
-		if err := os.Chown(fullPath, uid, gid); err != nil {
+		if err := root.Chown(rel, uid, gid); err != nil {
 			s.logger.Error("cannot change ownership of uploaded file",
 				zap.String("operation", "upload_file"),
 				zap.String("stack", stackName),
@@ -1076,13 +1178,15 @@ func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size 
 
 	return nil
 }
-func (s *Service) Chmod(stackName string, req ChmodRequest) error {
-	fullPath, err := s.validateRecursiveTarget(stackName, req.Path, req.Recursive, "a recursive chmod")
+func (s *Service) Chmod(stackName string, req ChmodRequest) (err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, rel, fullPath, err := s.openRecursiveTarget(stackName, req.Path, req.Recursive, "a recursive chmod")
 	if err != nil {
 		return err
 	}
+	defer func() { _ = root.Close() }()
 
-	stat, err := os.Stat(fullPath)
+	stat, err := root.Stat(rel)
 	if os.IsNotExist(err) {
 		s.logger.Error("path not found for chmod",
 			zap.String("operation", "chmod"),
@@ -1116,7 +1220,7 @@ func (s *Service) Chmod(stackName string, req ChmodRequest) error {
 	}
 
 	if req.Recursive && stat.IsDir() {
-		err := s.chmodRecursive(fullPath, mode)
+		err := s.chmodRecursive(root, rel, mode)
 		if err != nil {
 			return err
 		}
@@ -1131,7 +1235,7 @@ func (s *Service) Chmod(stackName string, req ChmodRequest) error {
 		return nil
 	}
 
-	if err := os.Chmod(fullPath, mode); err != nil {
+	if err := root.Chmod(rel, mode); err != nil {
 		s.logger.Error("cannot change permissions",
 			zap.String("operation", "chmod"),
 			zap.String("stack", stackName),
@@ -1155,20 +1259,20 @@ func (s *Service) Chmod(stackName string, req ChmodRequest) error {
 	return nil
 }
 
-func (s *Service) chmodRecursive(path string, mode os.FileMode) error {
-	return filepath.Walk(path, func(walkPath string, info os.FileInfo, err error) error {
+func (s *Service) chmodRecursive(root *os.Root, rel string, mode os.FileMode) error {
+	return fs.WalkDir(root.FS(), rel, func(walkPath string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 
-		if info.Mode()&os.ModeSymlink != 0 {
+		if entry.Type()&fs.ModeSymlink != 0 {
 			s.logger.Debug("skipping symlink during recursive chmod",
 				zap.String("path", walkPath),
 			)
 			return nil
 		}
 
-		if chmodErr := os.Chmod(walkPath, mode); chmodErr != nil {
+		if chmodErr := root.Chmod(walkPath, mode); chmodErr != nil {
 			return fmt.Errorf("cannot change permissions for %s: %w", walkPath, chmodErr)
 		}
 
@@ -1176,13 +1280,15 @@ func (s *Service) chmodRecursive(path string, mode os.FileMode) error {
 	})
 }
 
-func (s *Service) Chown(stackName string, req ChownRequest) error {
-	fullPath, err := s.validateRecursiveTarget(stackName, req.Path, req.Recursive, "a recursive chown")
+func (s *Service) Chown(stackName string, req ChownRequest) (err error) {
+	defer func() { err = mapRootEscape(err) }()
+	root, rel, fullPath, err := s.openRecursiveTarget(stackName, req.Path, req.Recursive, "a recursive chown")
 	if err != nil {
 		return err
 	}
+	defer func() { _ = root.Close() }()
 
-	stat, err := os.Stat(fullPath)
+	stat, err := root.Stat(rel)
 	if os.IsNotExist(err) {
 		s.logger.Error("path not found for chown",
 			zap.String("operation", "chown"),
@@ -1223,7 +1329,7 @@ func (s *Service) Chown(stackName string, req ChownRequest) error {
 	}
 
 	if req.Recursive && stat.IsDir() {
-		err := s.chownRecursive(fullPath, uid, gid)
+		err := s.chownRecursive(root, rel, uid, gid)
 		if err != nil {
 			return err
 		}
@@ -1239,7 +1345,7 @@ func (s *Service) Chown(stackName string, req ChownRequest) error {
 		return nil
 	}
 
-	if err := os.Chown(fullPath, uid, gid); err != nil {
+	if err := root.Chown(rel, uid, gid); err != nil {
 		s.logger.Error("cannot change ownership",
 			zap.String("operation", "chown"),
 			zap.String("stack", stackName),
@@ -1265,20 +1371,20 @@ func (s *Service) Chown(stackName string, req ChownRequest) error {
 	return nil
 }
 
-func (s *Service) chownRecursive(path string, uid, gid int) error {
-	return filepath.Walk(path, func(walkPath string, info os.FileInfo, err error) error {
+func (s *Service) chownRecursive(root *os.Root, rel string, uid, gid int) error {
+	return fs.WalkDir(root.FS(), rel, func(walkPath string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 
-		if info.Mode()&os.ModeSymlink != 0 {
+		if entry.Type()&fs.ModeSymlink != 0 {
 			s.logger.Debug("skipping symlink during recursive chown",
 				zap.String("path", walkPath),
 			)
 			return nil
 		}
 
-		if chownErr := os.Chown(walkPath, uid, gid); chownErr != nil {
+		if chownErr := root.Chown(walkPath, uid, gid); chownErr != nil {
 			return fmt.Errorf("cannot change ownership for %s: %w", walkPath, chownErr)
 		}
 
