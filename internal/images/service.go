@@ -3,7 +3,6 @@ package images
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/distribution/reference"
@@ -358,26 +357,11 @@ func currentDigestFor(container containerInfo, latestDigest string) string {
 func credentialFor(stackName, imageName string, credentials []registryauth.Credential) *registryauth.Credential {
 	var candidates []registryauth.Credential
 	for _, credential := range credentials {
-		if matchesPattern(credential.StackPattern, stackName) {
+		if registryauth.PatternMatches(credential.StackPattern, stackName) {
 			candidates = append(candidates, credential)
 		}
 	}
 	return registryauth.Select(imageName, registryauth.OrderForStack(stackName, candidates))
-}
-
-func matchesPattern(pattern, name string) bool {
-	if pattern == "" {
-		return false
-	}
-	if pattern == "*" {
-		return true
-	}
-
-	matched, err := filepath.Match(pattern, name)
-	if err != nil {
-		return false
-	}
-	return matched
 }
 
 func isImageID(s string) bool {

@@ -24,7 +24,7 @@ func TestEachImageGetsOnlyTheCredentialScopedToIt(t *testing.T) {
 		{"ghcr.io/acme/web:2", "acme-web-bot"},
 		{"ghcr.io/other/tool@sha256:" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "other-bot"},
 		{"ghcr.io/public/thing:latest", ""},
-		{"ghcr.io/acme/team/nested:1", ""},
+		{"ghcr.io/acme/team/nested:1", "acme-bot"},
 		{"registry.example.com:5000/anything/at/all:3", "any-image"},
 		{"registry.example.com/anything:3", ""},
 	} {
@@ -111,5 +111,34 @@ func TestTheStacksOwnCredentialComesBeforePatternsAndPatternsBeforeEveryStack(t 
 	}
 	if want := []string{"own", "prod-first", "prod-second", "every-stack"}; !slices.Equal(users, want) {
 		t.Fatalf("order %v, want %v", users, want)
+	}
+}
+
+func TestPatternsFollowBerthsStackPatternRules(t *testing.T) {
+	for _, test := range []struct {
+		pattern, text string
+		matches       bool
+	}{
+		{"*", "anything/at/all", true},
+		{"ghcr.io/acme/*", "ghcr.io/acme/team/web", true},
+		{"GHCR.io/Acme/*", "ghcr.io/acme/web", true},
+		{"ghcr.io/*/web", "ghcr.io/acme/team/web", true},
+		{"ghcr.io/*/web", "ghcr.io/acme/api", false},
+		{"ghcr.io/*/web", "ghcr.io/acme/web/extra", false},
+		{"a*b*b", "ab", false},
+		{"a*b*b", "abb", true},
+		{"prod-*-web", "prod-web", false},
+		{"prod-*-web", "prod-eu-web", true},
+		{"a*a", "a", false},
+		{"acme?", "acme1", false},
+		{"[a]cme", "acme", false},
+		{"exact", "EXACT", true},
+		{"exact", "exact-not", false},
+		{"", "", true},
+		{"", "web", false},
+	} {
+		if got := PatternMatches(test.pattern, test.text); got != test.matches {
+			t.Errorf("PatternMatches(%q, %q) = %v, want %v", test.pattern, test.text, got, test.matches)
+		}
 	}
 }

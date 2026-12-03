@@ -10,6 +10,7 @@ func TestUpdateChecksUseTheCredentialScopedToTheStackAndImage(t *testing.T) {
 	credentials := []registryauth.Credential{
 		{Registry: "ghcr.io", Username: "prod-acme", StackPattern: "prod-*", ImagePattern: "ghcr.io/acme/*"},
 		{Registry: "ghcr.io", Username: "any-stack-wide", StackPattern: "*"},
+		{Registry: "ghcr.io", Username: "staging-acme", StackPattern: "Staging-*", ImagePattern: "ghcr.io/acme/*"},
 	}
 	for _, test := range []struct {
 		stack, image, user string
@@ -18,6 +19,7 @@ func TestUpdateChecksUseTheCredentialScopedToTheStackAndImage(t *testing.T) {
 		{"prod-web", "ghcr.io/public/x:1", "any-stack-wide"},
 		{"dev-web", "ghcr.io/acme/web:1", "any-stack-wide"},
 		{"dev-web", "mysql:8", ""},
+		{"staging-web", "ghcr.io/acme/team/web:1", "staging-acme"},
 	} {
 		got := credentialFor(test.stack, test.image, credentials)
 		user := ""

@@ -1,7 +1,6 @@
 package registryauth
 
 import (
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -88,10 +87,25 @@ func RegistryWide(candidates []Credential) []Credential {
 }
 
 func matchesAny(pattern string, names []string) bool {
-	for _, name := range names {
-		if matched, err := filepath.Match(pattern, name); err == nil && matched {
-			return true
-		}
+	return slices.ContainsFunc(names, func(name string) bool { return PatternMatches(pattern, name) })
+}
+
+func PatternMatches(pattern, text string) bool {
+	parts := strings.Split(strings.ToLower(pattern), "*")
+	text = strings.ToLower(text)
+	if len(parts) == 1 {
+		return text == parts[0]
 	}
-	return false
+	if !strings.HasPrefix(text, parts[0]) {
+		return false
+	}
+	text = text[len(parts[0]):]
+	for _, part := range parts[1 : len(parts)-1] {
+		index := strings.Index(text, part)
+		if index < 0 {
+			return false
+		}
+		text = text[index+len(part):]
+	}
+	return strings.HasSuffix(text, parts[len(parts)-1])
 }
