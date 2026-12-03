@@ -16,9 +16,9 @@ func NewZipHandler() *ZipHandler {
 }
 
 func (h *ZipHandler) Create(ctx context.Context, root *os.Root, opts CreateOptions, writer ProgressWriter) error {
-	zipFile, err := root.OpenFile(opts.OutputPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0666)
+	zipFile, err := createOutput(root, opts.OutputPath)
 	if err != nil {
-		return fmt.Errorf("failed to create zip file: %w", rootError(opts.OutputPath, err))
+		return fmt.Errorf("failed to create zip file: %w", err)
 	}
 	defer zipFile.Close()
 

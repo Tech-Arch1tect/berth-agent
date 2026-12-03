@@ -3,6 +3,7 @@ package archive
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,17 @@ func rootError(relative string, err error) error {
 		return fmt.Errorf("%w: %s", ErrOutsideStack, relative)
 	}
 	return err
+}
+
+func createOutput(root *os.Root, relative string) (*os.File, error) {
+	file, err := root.OpenFile(relative, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0666)
+	if errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("%s already exists", relative)
+	}
+	if err != nil {
+		return nil, rootError(relative, err)
+	}
+	return file, nil
 }
 
 func relativeWithin(base, relative string) (string, error) {
