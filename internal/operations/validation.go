@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -126,7 +127,7 @@ var numericValueRegex = regexp.MustCompile(`^\d+$`)
 
 var scaleValueRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*=\d+$`)
 
-func ValidateOperationRequest(req OperationRequest) error {
+func ValidateOperationRequest(req OperationRequest, maxScale int) error {
 	if !validCommands[req.Command] {
 		return ErrInvalidCommand
 	}
@@ -165,7 +166,7 @@ func ValidateOperationRequest(req OperationRequest) error {
 		return ErrInvalidCommand
 	}
 
-	if err := validateOptions(req.Options, commandOptions); err != nil {
+	if err := validateOptions(req.Options, commandOptions, maxScale); err != nil {
 		return err
 	}
 
@@ -260,7 +261,7 @@ func validateRestoreBackupRequest(req OperationRequest) error {
 	return nil
 }
 
-func validateOptions(options []string, validOpts map[string]bool) error {
+func validateOptions(options []string, validOpts map[string]bool, maxScale int) error {
 	i := 0
 	for i < len(options) {
 		option := options[i]
@@ -283,7 +284,7 @@ func validateOptions(options []string, validOpts map[string]bool) error {
 				return ErrInvalidOption
 			}
 
-			if err := validateOptionValue(optionName, optionValue); err != nil {
+			if err := validateOptionValue(optionName, optionValue, maxScale); err != nil {
 				return err
 			}
 		} else if validOpts[option] {
@@ -294,7 +295,7 @@ func validateOptions(options []string, validOpts map[string]bool) error {
 				}
 				i++
 				value := options[i]
-				if err := validateOptionValue(option, value); err != nil {
+				if err := validateOptionValue(option, value, maxScale); err != nil {
 					return err
 				}
 			}
@@ -308,7 +309,7 @@ func validateOptions(options []string, validOpts map[string]bool) error {
 	return nil
 }
 
-func validateOptionValue(option, value string) error {
+func validateOptionValue(option, value string, maxScale int) error {
 
 	if containsDangerousChars(value) {
 		return ErrCommandInjection
@@ -329,6 +330,10 @@ func validateOptionValue(option, value string) error {
 	if option == "--scale" {
 		if !scaleValueRegex.MatchString(value) {
 			return ErrInvalidOption
+		}
+		count, err := strconv.Atoi(value[strings.LastIndex(value, "=")+1:])
+		if err != nil || count > maxScale {
+			return fmt.Errorf("%w: --scale replica count must be a number no greater than %d", ErrInvalidOption, maxScale)
 		}
 	}
 

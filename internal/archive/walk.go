@@ -62,53 +62,57 @@ func copyFromRoot(root *os.Root, path string, destination io.Writer) error {
 	return err
 }
 
-func extractEntry(root *os.Root, destination, name string, isDir bool, perm fs.FileMode, open func() (io.ReadCloser, error), opts ExtractOptions, writer ProgressWriter) bool {
+func extractEntry(root *os.Root, destination, name string, isDir bool, perm fs.FileMode, open func() (io.ReadCloser, error), opts ExtractOptions, writer ProgressWriter) (bool, error) {
 	path, err := relativeWithin(destination, name)
 	if err != nil {
 		writer.WriteError(fmt.Sprintf("Skipping file outside destination: %s", name))
-		return false
+		return false, nil
 	}
 
 	if isDir {
 		if err := root.MkdirAll(path, perm); err != nil {
 			reportEntryError(writer, name, fmt.Sprintf("Failed to create directory %s: %v", path, err), err)
 		}
-		return false
+		return false, nil
 	}
 
 	if _, err := root.Stat(path); err == nil && !opts.Overwrite {
 		writer.WriteStdout(fmt.Sprintf("Skipping existing file: %s", name))
-		return false
+		return false, nil
 	} else if isEscape(err) {
 		reportEntryError(writer, name, "", err)
-		return false
+		return false, nil
 	}
 
 	if err := root.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		reportEntryError(writer, name, fmt.Sprintf("Failed to create parent directory for %s: %v", path, err), err)
-		return false
+		return false, nil
 	}
 
 	source, err := open()
 	if err != nil {
 		writer.WriteError(fmt.Sprintf("Failed to open file %s: %v", name, err))
-		return false
+		return false, nil
 	}
 	defer source.Close()
 
 	outFile, err := root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
 	if err != nil {
 		reportEntryError(writer, name, fmt.Sprintf("Failed to create file %s: %v", path, err), err)
-		return false
+		return false, nil
 	}
 
-	_, err = io.Copy(outFile, source)
+	written, err := io.Copy(outFile, io.LimitReader(source, opts.budget.remainingBytes()+1))
 	outFile.Close()
+	if limitErr := opts.budget.addBytes(written); limitErr != nil {
+		_ = root.Remove(path)
+		return false, limitErr
+	}
 	if err != nil {
 		writer.WriteError(fmt.Sprintf("Failed to extract file %s: %v", name, err))
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 func reportEntryError(writer ProgressWriter, name, message string, err error) {

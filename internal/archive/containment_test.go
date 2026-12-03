@@ -101,7 +101,7 @@ func TestArchivePathsOutsideTheStackAreRefused(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(stacks, "web2", "x.tar"), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			err := test.run(NewService(), web)
+			err := test.run(NewService(testExtractBytes), web)
 			if !errors.Is(err, ErrOutsideStack) {
 				t.Fatalf("not refused: %v", err)
 			}
@@ -118,7 +118,7 @@ func TestArchivePathsOutsideTheStackAreRefused(t *testing.T) {
 func TestArchiveCreationSkipsSymlinkedFiles(t *testing.T) {
 	_, web := archiveFixture(t)
 	writer := &recordingWriter{}
-	if err := NewService().CreateArchive(context.Background(), web, CreateOptions{Format: "tar", Compression: "none", OutputPath: "a.tar", IncludePaths: []string{"data"}}, writer); err != nil {
+	if err := NewService(testExtractBytes).CreateArchive(context.Background(), web, CreateOptions{Format: "tar", Compression: "none", OutputPath: "a.tar", IncludePaths: []string{"data"}}, writer); err != nil {
 		t.Fatal(err)
 	}
 	names := strings.Join(tarNames(t, filepath.Join(web, "a.tar")), ",")
@@ -154,7 +154,7 @@ func TestExtractionStaysInsideTheDestination(t *testing.T) {
 	}
 	tw.Close()
 	file.Close()
-	if err := NewService().ExtractArchive(context.Background(), web, ExtractOptions{ArchivePath: "evil.tar", DestinationPath: "."}, &recordingWriter{}); err != nil {
+	if err := NewService(testExtractBytes).ExtractArchive(context.Background(), web, ExtractOptions{ArchivePath: "evil.tar", DestinationPath: "."}, &recordingWriter{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, escaped := range []string{filepath.Join(stacks, "web2", "planted.txt"), filepath.Join(stacks, "elsewhere", "planted.txt")} {
@@ -180,7 +180,7 @@ func TestArchiveLeavesOutItsOwnOutput(t *testing.T) {
 	} {
 		t.Run(test.format, func(t *testing.T) {
 			_, web := archiveFixture(t)
-			if err := NewService().CreateArchive(context.Background(), web, CreateOptions{Format: test.format, Compression: "none", OutputPath: test.output}, &recordingWriter{}); err != nil {
+			if err := NewService(testExtractBytes).CreateArchive(context.Background(), web, CreateOptions{Format: test.format, Compression: "none", OutputPath: test.output}, &recordingWriter{}); err != nil {
 				t.Fatal(err)
 			}
 			names := strings.Join(test.names(t, filepath.Join(web, test.output)), ",")

@@ -94,13 +94,21 @@ func (h *ZipHandler) Extract(ctx context.Context, root *os.Root, opts ExtractOpt
 		default:
 		}
 
+		if err := opts.budget.countEntry(); err != nil {
+			return err
+		}
+
 		info := file.FileInfo()
 		if !info.IsDir() && !info.Mode().IsRegular() {
 			writer.WriteError(fmt.Sprintf("Skipping %s: not a regular file or directory", file.Name))
 			continue
 		}
 
-		if extractEntry(root, opts.DestinationPath, file.Name, info.IsDir(), info.Mode().Perm(), func() (io.ReadCloser, error) { return file.Open() }, opts, writer) {
+		extracted, err := extractEntry(root, opts.DestinationPath, file.Name, info.IsDir(), info.Mode().Perm(), func() (io.ReadCloser, error) { return file.Open() }, opts, writer)
+		if err != nil {
+			return err
+		}
+		if extracted {
 			fileCount++
 			if fileCount%100 == 0 {
 				writer.WriteStdout(fmt.Sprintf("Extracted %d files...", fileCount))

@@ -18,6 +18,7 @@ type ExtractOptions struct {
 	DestinationPath string
 	Overwrite       bool
 	CreateDirs      bool
+	budget          *extractBudget
 }
 
 type ProgressWriter interface {

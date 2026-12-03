@@ -16,5 +16,5 @@ var Module = fx.Options(
 )
 
 func NewServiceWithConfig(cfg *config.Config, commandExec *docker.CommandExecutor, logger *logging.Logger, auditService *audit.Service, backupService *backup.Service) *Service {
-	return NewService(cfg.StackLocation, cfg.AccessToken, commandExec, logger, auditService, backupService)
+	return NewService(cfg.StackLocation, cfg.AccessToken, commandExec, logger, auditService, backupService, cfg.MaxScale, cfg.MaxExtractBytes)
 }

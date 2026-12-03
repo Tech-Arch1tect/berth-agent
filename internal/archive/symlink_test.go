@@ -105,7 +105,7 @@ func TestExtractionRefusesSymlinksLeavingTheStack(t *testing.T) {
 				}
 				writeArchive(t, filepath.Join(web, archiveName), test.entry, "attacker")
 				writer := &recordingWriter{}
-				_ = NewService().ExtractArchive(context.Background(), web, ExtractOptions{ArchivePath: archiveName, Overwrite: test.overwrite}, writer)
+				_ = NewService(testExtractBytes).ExtractArchive(context.Background(), web, ExtractOptions{ArchivePath: archiveName, Overwrite: test.overwrite}, writer)
 				assertVictimIntact(t, other)
 				entries, err := os.ReadDir(other)
 				if err != nil || len(entries) != 1 {
@@ -130,7 +130,7 @@ func TestExtractionFollowsSymlinksInsideTheStack(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeArchive(t, filepath.Join(web, archiveName), "alias/x", "inside")
-			if err := NewService().ExtractArchive(context.Background(), web, ExtractOptions{ArchivePath: archiveName}, &recordingWriter{}); err != nil {
+			if err := NewService(testExtractBytes).ExtractArchive(context.Background(), web, ExtractOptions{ArchivePath: archiveName}, &recordingWriter{}); err != nil {
 				t.Fatal(err)
 			}
 			content, err := os.ReadFile(filepath.Join(web, "real", "x"))
@@ -155,7 +155,7 @@ func TestArchiveCreationLeavesOutSymlinksToOtherStacks(t *testing.T) {
 				t.Fatal(err)
 			}
 			output := "out." + format
-			if err := NewService().CreateArchive(context.Background(), web, CreateOptions{Format: format, Compression: "none", OutputPath: output}, &recordingWriter{}); err != nil {
+			if err := NewService(testExtractBytes).CreateArchive(context.Background(), web, CreateOptions{Format: format, Compression: "none", OutputPath: output}, &recordingWriter{}); err != nil {
 				t.Fatal(err)
 			}
 			names := tarNames
@@ -175,7 +175,7 @@ func TestArchiveCreationRefusesAnOutputThroughASymlinkedFile(t *testing.T) {
 	if err := os.Symlink(filepath.Join(other, "victim.txt"), filepath.Join(web, "out.tar")); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewService().CreateArchive(context.Background(), web, CreateOptions{Format: "tar", Compression: "none", OutputPath: "out.tar"}, &recordingWriter{}); err == nil {
+	if err := NewService(testExtractBytes).CreateArchive(context.Background(), web, CreateOptions{Format: "tar", Compression: "none", OutputPath: "out.tar"}, &recordingWriter{}); err == nil {
 		t.Fatal("archive written through a symlink leaving the stack")
 	}
 	assertVictimIntact(t, other)

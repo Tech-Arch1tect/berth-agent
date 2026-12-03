@@ -41,7 +41,7 @@ func (h *Handler) StartOperation(c echo.Context) error {
 		return common.SendBadRequest(c, "Invalid request format")
 	}
 
-	if err := ValidateOperationRequest(req); err != nil {
+	if err := ValidateOperationRequest(req, h.service.maxScale); err != nil {
 		return common.SendBadRequest(c, "Invalid operation request: "+err.Error())
 	}
 

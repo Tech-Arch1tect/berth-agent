@@ -9,11 +9,13 @@ import (
 )
 
 type Service struct {
-	handlers map[string]ArchiveHandler
+	handlers        map[string]ArchiveHandler
+	maxExtractBytes int64
 }
 
-func NewService() *Service {
+func NewService(maxExtractBytes int64) *Service {
 	return &Service{
+		maxExtractBytes: maxExtractBytes,
 		handlers: map[string]ArchiveHandler{
 			"zip":    NewZipHandler(),
 			"tar":    NewTarHandler(),
@@ -109,6 +111,7 @@ func (s *Service) ExtractArchive(ctx context.Context, basePath string, opts Extr
 
 	opts.ArchivePath = archivePath
 	opts.DestinationPath = destinationPath
+	opts.budget = &extractBudget{maxBytes: s.maxExtractBytes, maxEntries: MaxExtractEntries}
 
 	writer.WriteStdout(fmt.Sprintf("Extracting archive: %s", filepath.Base(archivePath)))
 

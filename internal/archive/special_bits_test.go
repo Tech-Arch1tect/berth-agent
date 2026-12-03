@@ -97,7 +97,7 @@ func TestExtractionKeepsOnlyPermissionBits(t *testing.T) {
 		} else {
 			writeZipWithSpecialBits(t, archivePath)
 		}
-		if err := NewService().ExtractArchive(context.Background(), web, ExtractOptions{ArchivePath: archiveName, DestinationPath: "extracted"}, &recordingWriter{}); err != nil {
+		if err := NewService(testExtractBytes).ExtractArchive(context.Background(), web, ExtractOptions{ArchivePath: archiveName, DestinationPath: "extracted"}, &recordingWriter{}); err != nil {
 			t.Fatal(err)
 		}
 		for _, entry := range specialBitEntries {

@@ -366,6 +366,10 @@ func (s *Service) ReadFile(stackName, path string) (_ *FileContent, err error) {
 		return nil, fmt.Errorf("path is a directory, not a file: %s", path)
 	}
 
+	if !stat.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+
 	if stat.Size() > 10*1024*1024 {
 		s.logger.Error("file too large to read",
 			zap.String("operation", "read_file"),
@@ -434,6 +438,9 @@ func (s *Service) OpenFile(stackName, path string) (_ *os.File, _ os.FileInfo, e
 	}
 	if stat.IsDir() {
 		return nil, nil, fmt.Errorf("path is a directory, not a file: %s", path)
+	}
+	if !stat.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%s is not a regular file", path)
 	}
 	if s.maxDownload > 0 && stat.Size() > s.maxDownload {
 		s.logger.Warn("file too large to download",
@@ -907,6 +914,18 @@ func (s *Service) Copy(stackName string, req CopyRequest) (err error) {
 		return fmt.Errorf("cannot access source path: %w", err)
 	}
 
+	if !sourceStat.IsDir() && !sourceStat.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", req.SourcePath)
+	}
+
+	if targetRel == sourceRel || strings.HasPrefix(targetRel, sourceRel+string(filepath.Separator)) {
+		return fmt.Errorf("cannot copy %s into itself: %s", req.SourcePath, req.TargetPath)
+	}
+
+	if sourceStat.IsDir() && targetInsideSource(root, sourceStat, targetRel) {
+		return fmt.Errorf("cannot copy %s into itself: %s", req.SourcePath, req.TargetPath)
+	}
+
 	if _, err := root.Lstat(targetRel); err == nil {
 		s.logger.Error("target path already exists",
 			zap.String("operation", "copy"),
@@ -963,6 +982,17 @@ func (s *Service) Copy(stackName string, req CopyRequest) (err error) {
 	)
 
 	return nil
+}
+
+func targetInsideSource(root *os.Root, sourceStat os.FileInfo, targetRel string) bool {
+	for dir := filepath.Dir(targetRel); ; dir = filepath.Dir(dir) {
+		if info, err := root.Stat(dir); err == nil && os.SameFile(info, sourceStat) {
+			return true
+		}
+		if dir == "." {
+			return false
+		}
+	}
 }
 
 func (s *Service) copyFile(root *os.Root, src, dst string) error {
@@ -1024,6 +1054,10 @@ func (s *Service) copyDirectory(root *os.Root, src, dst string) error {
 			if err := s.copyDirectory(root, srcPath, dstPath); err != nil {
 				return err
 			}
+		} else if !entry.Type().IsRegular() {
+			s.logger.Debug("skipping special file during directory copy",
+				zap.String("path", srcPath),
+			)
 		} else {
 			if err := s.copyFile(root, srcPath, dstPath); err != nil {
 				return err

@@ -112,6 +112,10 @@ func (h *TarHandler) Extract(ctx context.Context, root *os.Root, opts ExtractOpt
 			return fmt.Errorf("failed to read tar header: %w", err)
 		}
 
+		if err := opts.budget.countEntry(); err != nil {
+			return err
+		}
+
 		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeDir {
 			writer.WriteError(fmt.Sprintf("Skipping %s: not a regular file or directory", header.Name))
 			continue
@@ -119,7 +123,11 @@ func (h *TarHandler) Extract(ctx context.Context, root *os.Root, opts ExtractOpt
 
 		info := header.FileInfo()
 		open := func() (io.ReadCloser, error) { return io.NopCloser(tarReader), nil }
-		if extractEntry(root, opts.DestinationPath, header.Name, info.IsDir(), info.Mode().Perm(), open, opts, writer) {
+		extracted, err := extractEntry(root, opts.DestinationPath, header.Name, info.IsDir(), info.Mode().Perm(), open, opts, writer)
+		if err != nil {
+			return err
+		}
+		if extracted {
 			fileCount++
 			if fileCount%100 == 0 {
 				writer.WriteStdout(fmt.Sprintf("Extracted %d files...", fileCount))

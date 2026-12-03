@@ -43,9 +43,10 @@ type Service struct {
 	backupService    backupOperationService
 	logger           *logging.Logger
 	auditService     *audit.Service
+	maxScale         int
 }
 
-func NewService(stackLocation, accessToken string, commandExec *docker.CommandExecutor, logger *logging.Logger, auditService *audit.Service, backupService backupOperationService) *Service {
+func NewService(stackLocation, accessToken string, commandExec *docker.CommandExecutor, logger *logging.Logger, auditService *audit.Service, backupService backupOperationService, maxScale int, maxExtractBytes int64) *Service {
 	logger.Debug("operations service initialized",
 		zap.String("stack_location", stackLocation),
 	)
@@ -55,7 +56,8 @@ func NewService(stackLocation, accessToken string, commandExec *docker.CommandEx
 		accessToken:      accessToken,
 		operations:       make(map[string]*Operation),
 		activeOperations: make(map[string]string),
-		archiveService:   archive.NewService(),
+		archiveService:   archive.NewService(maxExtractBytes),
+		maxScale:         maxScale,
 		backupService:    backupService,
 		logger:           logger,
 		auditService:     auditService,

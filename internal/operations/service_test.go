@@ -20,7 +20,7 @@ func TestBackupOperationsOnTheAgentStackAreRefused(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(stacks, sidecar.AgentStackName), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	service := NewService(stacks, "token", nil, logger, nil, nil)
+	service := NewService(stacks, "token", nil, logger, nil, nil, 20, 1<<20)
 
 	for _, command := range []string{"create-backup", "restore-backup"} {
 		_, err := service.StartOperation(context.Background(), sidecar.AgentStackName, OperationRequest{Command: command, Services: []string{"berth-agent"}})
