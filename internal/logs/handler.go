@@ -8,6 +8,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
+	"github.com/tech-arch1tect/berth-agent/internal/validation"
 )
 
 type Handler struct {
@@ -26,9 +27,9 @@ type LogsResponse struct {
 
 func (h *Handler) GetStackLogs(c echo.Context) error {
 	stackName := c.Param("stackName")
-	if stackName == "" {
+	if err := validation.ValidateStackName(stackName); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{
-			"error": "Stack name is required",
+			"error": "Invalid stack name: " + err.Error(),
 		})
 	}
 
@@ -61,6 +62,12 @@ func (h *Handler) GetStackLogs(c echo.Context) error {
 func (h *Handler) GetContainerLogs(c echo.Context) error {
 	stackName := c.Param("stackName")
 	containerName := c.Param("containerName")
+
+	if err := validation.ValidateStackName(stackName); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{
+			"error": "Invalid stack name: " + err.Error(),
+		})
+	}
 
 	if containerName == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{

@@ -100,15 +100,14 @@ func (s *Service) GetContainerLogs(ctx context.Context, req LogRequest) ([]LogEn
 		zap.Bool("timestamps", req.Timestamps),
 	)
 
-	if req.StackName != "" {
-		if err := s.validateContainerInStack(ctx, req.StackName, req.ContainerName); err != nil {
-			s.logger.Warn("Container stack validation failed",
-				zap.String("container", req.ContainerName),
-				zap.String("stack", req.StackName),
-				zap.Error(err),
-			)
-			return nil, fmt.Errorf("container %s does not belong to stack %s", req.ContainerName, req.StackName)
-		}
+	containerID, err := s.containerIDInStack(ctx, req.StackName, req.ContainerName)
+	if err != nil {
+		s.logger.Warn("Container stack validation failed",
+			zap.String("container", req.ContainerName),
+			zap.String("stack", req.StackName),
+			zap.Error(err),
+		)
+		return nil, fmt.Errorf("container %s does not belong to stack %s", req.ContainerName, req.StackName)
 	}
 
 	args := []string{"logs"}
@@ -121,7 +120,7 @@ func (s *Service) GetContainerLogs(ctx context.Context, req LogRequest) ([]LogEn
 	if req.Since != "" {
 		args = append(args, "--since", req.Since)
 	}
-	args = append(args, req.ContainerName)
+	args = append(args, "--", containerID)
 
 	s.logger.Debug("Executing docker logs",
 		zap.String("container", req.ContainerName),
@@ -242,18 +241,18 @@ func (s *Service) parseContainerLogOutput(output string, containerName string, i
 	return entries
 }
 
-func (s *Service) validateContainerInStack(ctx context.Context, stackName, containerName string) error {
-	cmd, err := s.commandExec.ComposeCommand(ctx, stackName, "ps", "--format", "json", "-a")
+func (s *Service) containerIDInStack(ctx context.Context, stackName, containerName string) (string, error) {
+	cmd, err := s.commandExec.ComposeCommand(ctx, stackName, "ps", "--format", "json", "--no-trunc", "-a")
 	if err != nil {
-		return fmt.Errorf("failed to list stack containers: %w", err)
+		return "", fmt.Errorf("failed to list stack containers: %w", err)
 	}
 
 	output, err := cmd.Output()
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
-			return fmt.Errorf("failed to list stack containers: %s", string(exitErr.Stderr))
+			return "", fmt.Errorf("failed to list stack containers: %s", string(exitErr.Stderr))
 		}
-		return fmt.Errorf("failed to list stack containers: %w", err)
+		return "", fmt.Errorf("failed to list stack containers: %w", err)
 	}
 
 	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
@@ -263,16 +262,17 @@ func (s *Service) validateContainerInStack(ctx context.Context, stackName, conta
 		}
 
 		var containerInfo struct {
+			ID   string `json:"ID"`
 			Name string `json:"Name"`
 		}
 		if err := json.Unmarshal([]byte(line), &containerInfo); err != nil {
 			continue
 		}
 
-		if containerInfo.Name == containerName {
-			return nil
+		if containerInfo.Name == containerName && containerInfo.ID != "" {
+			return containerInfo.ID, nil
 		}
 	}
 
-	return fmt.Errorf("container not found in stack")
+	return "", fmt.Errorf("container not found in stack")
 }
