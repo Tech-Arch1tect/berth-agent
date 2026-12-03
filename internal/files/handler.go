@@ -1,14 +1,21 @@
 package files
 
 import (
-	"fmt"
 	"github.com/tech-arch1tect/berth-agent/internal/audit"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/labstack/echo/v4"
 )
+
+func attachmentDisposition(filename string) string {
+	if disposition := mime.FormatMediaType("attachment", map[string]string{"filename": filename}); disposition != "" {
+		return disposition
+	}
+	return "attachment"
+}
 
 type Handler struct {
 	service      *Service
@@ -79,8 +86,6 @@ func (h *Handler) WriteFile(c echo.Context) error {
 			Code:  "INVALID_REQUEST",
 		})
 	}
-
-	fmt.Printf("DEBUG WriteFile: req.Path='%s', req.Content len=%d, req.Encoding='%s'\n", req.Path, len(req.Content), req.Encoding)
 
 	if req.Path == "" {
 		return c.JSON(http.StatusBadRequest, ErrorResponse{
@@ -338,7 +343,7 @@ func (h *Handler) DownloadFile(c echo.Context) error {
 		}
 	}
 
-	c.Response().Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Response().Header().Set("Content-Disposition", attachmentDisposition(filename))
 	c.Response().Header().Set("Content-Length", strconv.FormatInt(stat.Size(), 10))
 
 	return c.Stream(http.StatusOK, "application/octet-stream", file)
