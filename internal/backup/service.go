@@ -535,7 +535,8 @@ func (s *Service) precheckSources(ctx context.Context, image string, run *Run) e
 		}
 	}
 
-	types, err := s.dockerClient.ProbeHostPaths(ctx, image, s.helperLabels(run.StackName, run.ID), hostPaths)
+	backupLocation := filepath.Clean(s.cfg.BackupLocation)
+	types, err := s.dockerClient.ProbeHostPaths(ctx, image, s.helperLabels(run.StackName, run.ID), append(hostPaths, backupLocation))
 	if err != nil {
 		return err
 	}
@@ -543,7 +544,11 @@ func (s *Service) precheckSources(ctx context.Context, image string, run *Run) e
 		return err
 	}
 
-	backupLocation := filepath.Clean(s.cfg.BackupLocation)
+	backupProbe := types[backupLocation]
+	resolvedBackupLocation := backupLocation
+	if backupProbe.Resolved != "" {
+		resolvedBackupLocation = backupProbe.Resolved
+	}
 	var missing []string
 	for i := range run.Components {
 		component := &run.Components[i]
@@ -565,8 +570,11 @@ func (s *Service) precheckSources(ctx context.Context, image string, run *Run) e
 		if resolved == "" {
 			resolved = component.SourcePath
 		}
-		if err := checkNoOverlap(backupLocation, resolved, "resolved "+string(component.Kind)+" source path"); err != nil {
+		if err := checkNoOverlap(resolvedBackupLocation, resolved, "resolved "+string(component.Kind)+" source path"); err != nil {
 			return fmt.Errorf("refusing to back up %q: %w", component.SourcePath, err)
+		}
+		if probe.Overlaps(backupProbe) {
+			return fmt.Errorf("refusing to back up %q: it and the backup location %q are the same directory or one contains the other on the host", component.SourcePath, backupLocation)
 		}
 	}
 	if len(missing) > 0 {
@@ -582,7 +590,7 @@ func (s *Service) precheckSources(ctx context.Context, image string, run *Run) e
 		if device == "" {
 			continue
 		}
-		if err := checkNoOverlap(backupLocation, filepath.Clean(device), "device path of volume "+component.VolumeName); err != nil {
+		if err := checkNoOverlap(resolvedBackupLocation, filepath.Clean(device), "device path of volume "+component.VolumeName); err != nil {
 			return fmt.Errorf("refusing to back up: %w", err)
 		}
 	}

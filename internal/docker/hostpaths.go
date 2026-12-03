@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/docker/docker/api/types/mount"
@@ -13,8 +14,16 @@ import (
 const hostProbeRoot = "/berth-host-probe"
 
 type HostPath struct {
-	Type     string
-	Resolved string
+	Type       string
+	Resolved   string
+	Identities []string
+}
+
+func (p HostPath) Overlaps(other HostPath) bool {
+	if len(p.Identities) == 0 || len(other.Identities) == 0 {
+		return false
+	}
+	return slices.Contains(other.Identities, p.Identities[0]) || slices.Contains(p.Identities, other.Identities[0])
 }
 
 func (c *Client) HelperImage(ctx context.Context, configured string) (string, error) {
@@ -49,7 +58,15 @@ func (c *Client) ProbeHostPaths(ctx context.Context, image string, labels map[st
   elif [ -d "$fp" ]; then t=dir
   else t=other; fi
   rp=$(chroot "` + hostProbeRoot + `" readlink -f "$p" 2>/dev/null || true)
-  printf 'BERTH_NODE\n%s\n%s\n%s\n' "$p" "$t" "$rp"
+  ids=""
+  d="$rp"
+  while [ -n "$d" ]; do
+    id=$(chroot "` + hostProbeRoot + `" stat -c '%d:%i' "$d" 2>/dev/null) || break
+    ids="$ids $id"
+    [ "$d" = / ] && break
+    d=$(dirname "$d")
+  done
+  printf 'BERTH_NODE\n%s\n%s\n%s\n%s\n' "$p" "$t" "$rp" "$ids"
 done`
 
 	spec := ContainerRunSpec{
@@ -77,11 +94,11 @@ func parseHostPaths(output string) map[string]HostPath {
 	probes := map[string]HostPath{}
 	lines := strings.Split(output, "\n")
 	for i := 0; i < len(lines); i++ {
-		if lines[i] != "BERTH_NODE" || i+3 >= len(lines) {
+		if lines[i] != "BERTH_NODE" || i+4 >= len(lines) {
 			continue
 		}
-		probes[lines[i+1]] = HostPath{Type: lines[i+2], Resolved: lines[i+3]}
-		i += 3
+		probes[lines[i+1]] = HostPath{Type: lines[i+2], Resolved: lines[i+3], Identities: strings.Fields(lines[i+4])}
+		i += 4
 	}
 	return probes
 }
