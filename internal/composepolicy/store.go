@@ -59,6 +59,14 @@ func (s store) others(stackName string) (map[string]Grants, error) {
 	return others, nil
 }
 
+func (s store) remove(stackName string) (bool, error) {
+	err := os.Remove(s.path(stackName))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (s store) save(stackName string, grants Grants) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err

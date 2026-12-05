@@ -21,6 +21,7 @@ func TestCreateStackRefusesANameWithDataLeftByARemovedStack(t *testing.T) {
 		secretsLocation:      secrets,
 		backupPersistenceDir: persistence,
 		commandExec:          docker.NewCommandExecutor(stackLocation, nil),
+		grants:               noGrants{},
 		logger:               logger,
 	}
 

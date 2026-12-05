@@ -24,6 +24,7 @@ func stackHandlerForTest(t *testing.T) (*Handler, string) {
 	service := &Service{
 		stackLocation: stackLocation,
 		commandExec:   docker.NewCommandExecutor(stackLocation, nil),
+		grants:        noGrants{},
 		logger:        logger,
 	}
 	return NewHandler(service, &audit.Service{}), stackLocation

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tech-arch1tect/berth-agent/config"
+	"github.com/tech-arch1tect/berth-agent/internal/composepolicy"
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
 	"github.com/tech-arch1tect/berth-agent/internal/stackstate"
@@ -283,6 +284,10 @@ type ImageHistoryLayer struct {
 
 var ErrStackNotFound = errors.New("stack not found")
 
+type grantDiscarder interface {
+	DiscardGrants(stackName string) (bool, error)
+}
+
 type Service struct {
 	stackLocation        string
 	secretsLocation      string
@@ -292,6 +297,7 @@ type Service struct {
 	commandExec          *docker.CommandExecutor
 	dockerClient         *docker.Client
 	serviceCache         *ComposeModelCache
+	grants               grantDiscarder
 	logger               *logging.Logger
 }
 
@@ -330,7 +336,7 @@ func (s *Service) leftoversOf(name string) ([]string, error) {
 	return leftovers, nil
 }
 
-func NewService(cfg *config.Config, dockerClient *docker.Client, commandExec *docker.CommandExecutor, logger *logging.Logger) *Service {
+func NewService(cfg *config.Config, dockerClient *docker.Client, commandExec *docker.CommandExecutor, grants *composepolicy.Policy, logger *logging.Logger) *Service {
 	cache := NewComposeModelCache(cfg.StackLocation, commandExec, logger)
 
 	service := &Service{
@@ -342,6 +348,7 @@ func NewService(cfg *config.Config, dockerClient *docker.Client, commandExec *do
 		commandExec:          commandExec,
 		dockerClient:         dockerClient,
 		serviceCache:         cache,
+		grants:               grants,
 		logger:               logger.With(zap.String("component", "stack")),
 	}
 
@@ -436,6 +443,14 @@ func (s *Service) CreateStack(name string) (*Stack, error) {
 	if len(leftovers) > 0 {
 		s.logger.Warn("Stack name has data left by a removed stack", zap.String("name", name), zap.Strings("paths", leftovers))
 		return nil, fmt.Errorf("%w: '%s' still has secrets or backups from a removed stack; an admin must remove them from the agent host before the name can be used again", ErrLeftoverStackData, name)
+	}
+
+	discarded, err := s.grants.DiscardGrants(name)
+	if err != nil {
+		return nil, fmt.Errorf("could not discard compose grants left by a removed stack named '%s': %w", name, err)
+	}
+	if discarded {
+		s.logger.Warn("Discarded compose grants left by a removed stack", zap.String("name", name))
 	}
 
 	if err := os.MkdirAll(stackPath, 0755); err != nil {

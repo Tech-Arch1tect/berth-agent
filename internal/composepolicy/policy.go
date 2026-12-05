@@ -164,6 +164,10 @@ func (p *Policy) Status(ctx context.Context, stackName, projectName string, file
 	return status, nil
 }
 
+func (p *Policy) DiscardGrants(stackName string) (bool, error) {
+	return p.store.remove(stackName)
+}
+
 func (p *Policy) SetGrants(stackName string, grants Grants) error {
 	if err := grants.validate(p.ceiling, p.protected); err != nil {
 		return err
