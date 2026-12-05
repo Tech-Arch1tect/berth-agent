@@ -25,6 +25,7 @@ const (
 	maxSampleWindow = 30 * time.Second
 	sampleRetention = 5 * time.Minute
 	collectTimeout  = 10 * time.Second
+	coldSampleGap   = time.Second
 )
 
 type containerLister interface {
@@ -182,7 +183,23 @@ func (s *Service) prune() {
 }
 
 func (s *Service) collect(name string, previous stackSample) (*StackStats, stackSample, error) {
-	current, err := s.sampleStack(name)
+	ctx, cancel := context.WithTimeout(context.Background(), collectTimeout)
+	defer cancel()
+
+	if previous.at.IsZero() || time.Since(previous.at) > maxSampleWindow {
+		first, err := s.sampleStack(ctx, name)
+		if err != nil {
+			return nil, stackSample{}, err
+		}
+		select {
+		case <-time.After(coldSampleGap):
+		case <-ctx.Done():
+			return nil, stackSample{}, fmt.Errorf("stats collection for stack '%s' timed out", name)
+		}
+		previous = first
+	}
+
+	current, err := s.sampleStack(ctx, name)
 	if err != nil {
 		return nil, stackSample{}, err
 	}
@@ -190,10 +207,7 @@ func (s *Service) collect(name string, previous stackSample) (*StackStats, stack
 	return s.buildStats(name, current, previous, s.hostStats()), current, nil
 }
 
-func (s *Service) sampleStack(name string) (stackSample, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), collectTimeout)
-	defer cancel()
-
+func (s *Service) sampleStack(ctx context.Context, name string) (stackSample, error) {
 	summaries, err := s.containers.ContainerList(ctx, map[string][]string{
 		"label": {fmt.Sprintf("%s=%s", docker.LabelComposeProject, name)},
 	})

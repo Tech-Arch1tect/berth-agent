@@ -49,6 +49,7 @@ func (f fakeContainers) ContainerInspect(_ context.Context, id string) (containe
 type statsFixture struct {
 	service *Service
 	proc    string
+	cgroup  string
 }
 
 func newStatsFixture(t *testing.T, containers fakeContainers) *statsFixture {
@@ -73,8 +74,13 @@ func newStatsFixture(t *testing.T, containers fakeContainers) *statsFixture {
 			previous:   make(map[string]stackSample),
 			inflight:   make(map[string]*collection),
 		},
-		proc: proc,
+		proc:   proc,
+		cgroup: cgroup,
 	}
+}
+
+func (f *statsFixture) cgroupFile(id, name string) string {
+	return filepath.Join(f.cgroup, "system.slice", "docker-"+id+".scope", name)
 }
 
 func (f *statsFixture) netDev(t *testing.T, pid int, interfaces map[string][2]uint64) {
