@@ -29,6 +29,7 @@ const (
 
 type containerLister interface {
 	ContainerList(ctx context.Context, filterLabels map[string][]string) ([]container.Summary, error)
+	ContainerInspect(ctx context.Context, containerID string) (container.InspectResponse, error)
 }
 
 type Service struct {
@@ -216,6 +217,9 @@ func (s *Service) sampleStack(name string) (stackSample, error) {
 
 		if summary.State == "running" {
 			s.sampleCgroup(&sample, summary.ID)
+			if sample.collected {
+				s.sampleNetwork(ctx, &sample, summary.ID)
+			}
 		}
 
 		stack.containers[summary.ID] = sample
@@ -272,8 +276,6 @@ func (s *Service) sampleCgroup(sample *containerSample, containerID string) {
 	sample.blockReadOps = io["rios"]
 	sample.blockWriteOps = io["wios"]
 
-	s.sampleNetwork(sample, path)
-
 	sample.collected = true
 }
 
@@ -285,17 +287,21 @@ func (s *Service) containerCgroupPath(containerID string) string {
 	return filepath.Join(s.cgroupRoot, "docker", containerID)
 }
 
-func (s *Service) sampleNetwork(sample *containerSample, cgroupPath string) {
-	pid, ok := s.firstProcess(filepath.Join(cgroupPath, "cgroup.procs"))
-	if !ok {
+func (s *Service) sampleNetwork(ctx context.Context, sample *containerSample, containerID string) {
+	info, err := s.containers.ContainerInspect(ctx, containerID)
+	if err != nil || info.State == nil || info.State.Pid <= 0 {
+		s.logger.Debug("container process unavailable", zap.String("container", sample.name), zap.Error(err))
+		return
+	}
+	if info.HostConfig != nil && info.HostConfig.NetworkMode.IsHost() {
 		return
 	}
 
-	data, err := os.ReadFile(filepath.Join(s.procRoot, pid, "net", "dev"))
+	data, err := os.ReadFile(filepath.Join(s.procRoot, strconv.Itoa(info.State.Pid), "net", "dev"))
 	if err != nil {
 		s.logger.Debug("network stats unavailable",
 			zap.String("container", sample.name),
-			zap.String("pid", pid),
+			zap.Int("pid", info.State.Pid),
 			zap.Error(err),
 		)
 		return
@@ -321,20 +327,6 @@ func (s *Service) sampleNetwork(sample *containerSample, cgroupPath string) {
 		sample.networkTxBytes += parseUint(fields[8])
 		sample.networkTxPackets += parseUint(fields[9])
 	}
-}
-
-func (s *Service) firstProcess(path string) (string, bool) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", false
-	}
-
-	pid, _, _ := strings.Cut(strings.TrimSpace(string(data)), "\n")
-	if pid == "" {
-		return "", false
-	}
-
-	return pid, true
 }
 
 func (s *Service) buildStats(name string, current, previous stackSample, host HostStats) *StackStats {
