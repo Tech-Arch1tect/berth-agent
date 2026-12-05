@@ -24,12 +24,13 @@ func TestTheFirstReadingOfAStackCarriesRates(t *testing.T) {
 	f.service.containers = containers
 	f.netDev(t, 4242, map[string][2]uint64{"eth0": {1000, 400}})
 	writeFile(t, f.cgroupFile("web", "cpu.stat"), "usage_usec 1000000\nnr_periods 0\n")
+	writeFile(t, f.cgroupFile("web", "io.stat"), "8:0 rbytes=0 wbytes=0 rios=0 wios=0\n")
 
 	stats, err := f.service.cachedStats("app")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stats.SampleWindowSeconds == nil || *stats.SampleWindowSeconds < coldSampleGap.Seconds() {
+	if stats.SampleWindowSeconds < coldSampleGap.Seconds() {
 		t.Fatalf("sample window %v, want at least %v s", stats.SampleWindowSeconds, coldSampleGap.Seconds())
 	}
 	web := byName(t, stats, "app-web-1")

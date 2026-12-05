@@ -61,37 +61,49 @@ type containerSample struct {
 	name        string
 	serviceName string
 	state       string
-	collected   bool
+	startedAt   *time.Time
 
-	memoryCurrent      uint64
-	memoryAnon         uint64
-	memoryFile         uint64
-	memoryInactiveFile uint64
-	memorySwap         uint64
-	memoryPeak         uint64
-	memoryLimit        uint64
-	oomKills           uint64
-	memoryLimitHits    uint64
-	pageFaults         uint64
-	pageMajorFaults    uint64
+	cpu     *cpuSample
+	memory  *memorySample
+	io      *ioSample
+	network *networkSample
+}
 
-	cpuUsageUsec     uint64
-	cpuUserUsec      uint64
-	cpuSystemUsec    uint64
-	cpuThrottledUsec uint64
-	cpuPeriods       uint64
-	cpuThrottled     uint64
-	cpuQuotaCores    float64
+type cpuSample struct {
+	usageUsec  uint64
+	userUsec   uint64
+	systemUsec uint64
+	periods    uint64
+	throttled  uint64
+	limitCores *float64
+}
 
-	networkRxBytes   uint64
-	networkTxBytes   uint64
-	networkRxPackets uint64
-	networkTxPackets uint64
+type memorySample struct {
+	current      uint64
+	anon         uint64
+	file         uint64
+	inactiveFile uint64
+	swap         uint64
+	pageFaults   uint64
+	majorFaults  uint64
+	peak         *uint64
+	limit        *uint64
+	oomKills     *uint64
+	limitHits    *uint64
+}
 
-	blockReadBytes  uint64
-	blockWriteBytes uint64
-	blockReadOps    uint64
-	blockWriteOps   uint64
+type ioSample struct {
+	readBytes  uint64
+	writeBytes uint64
+	readOps    uint64
+	writeOps   uint64
+}
+
+type networkSample struct {
+	rxBytes   uint64
+	txBytes   uint64
+	rxPackets uint64
+	txPackets uint64
 }
 
 type stackSample struct {
@@ -230,10 +242,7 @@ func (s *Service) sampleStack(ctx context.Context, name string) (stackSample, er
 		}
 
 		if summary.State == "running" {
-			s.sampleCgroup(&sample, summary.ID)
-			if sample.collected {
-				s.sampleNetwork(ctx, &sample, summary.ID)
-			}
+			s.sampleRunning(ctx, &sample, summary.ID)
 		}
 
 		stack.containers[summary.ID] = sample
@@ -249,7 +258,20 @@ func containerName(names []string) string {
 	return strings.TrimPrefix(names[0], "/")
 }
 
-func (s *Service) sampleCgroup(sample *containerSample, containerID string) {
+func (s *Service) sampleRunning(ctx context.Context, sample *containerSample, containerID string) {
+	info, err := s.containers.ContainerInspect(ctx, containerID)
+	if err != nil || info.ContainerJSONBase == nil || info.State == nil {
+		s.logger.Debug("container inspect unavailable", zap.String("container", sample.name), zap.Error(err))
+	} else {
+		if startedAt, err := time.Parse(time.RFC3339Nano, info.State.StartedAt); err == nil && !startedAt.IsZero() {
+			sample.startedAt = &startedAt
+		}
+		hostNetwork := info.HostConfig != nil && info.HostConfig.NetworkMode.IsHost()
+		if info.State.Pid > 0 && !hostNetwork {
+			sample.network = s.sampleNetwork(sample.name, info.State.Pid)
+		}
+	}
+
 	path := s.containerCgroupPath(containerID)
 	if _, err := os.Stat(path); err != nil {
 		s.logger.Debug("cgroup unavailable",
@@ -260,37 +282,66 @@ func (s *Service) sampleCgroup(sample *containerSample, containerID string) {
 		return
 	}
 
-	memory := s.parseKeyedFile(filepath.Join(path, "memory.stat"))
-	events := s.parseKeyedFile(filepath.Join(path, "memory.events"))
-	cpu := s.parseKeyedFile(filepath.Join(path, "cpu.stat"))
-	io := s.parseIOStat(filepath.Join(path, "io.stat"))
+	sample.cpu = s.sampleCPU(path)
+	sample.memory = s.sampleMemory(path)
+	sample.io = s.sampleIO(path)
+}
 
-	sample.memoryCurrent = s.readUint(filepath.Join(path, "memory.current"))
-	sample.memoryPeak = s.readUint(filepath.Join(path, "memory.peak"))
-	sample.memoryLimit = s.readLimit(filepath.Join(path, "memory.max"))
-	sample.memoryAnon = memory["anon"]
-	sample.memoryFile = memory["file"]
-	sample.memoryInactiveFile = memory["inactive_file"]
-	sample.memorySwap = memory["swap"]
-	sample.pageFaults = memory["pgfault"]
-	sample.pageMajorFaults = memory["pgmajfault"]
-	sample.oomKills = events["oom_kill"]
-	sample.memoryLimitHits = events["max"]
+func (s *Service) sampleCPU(path string) *cpuSample {
+	cpu, ok := s.parseKeyedFile(filepath.Join(path, "cpu.stat"))
+	if !ok {
+		return nil
+	}
+	return &cpuSample{
+		usageUsec:  cpu["usage_usec"],
+		userUsec:   cpu["user_usec"],
+		systemUsec: cpu["system_usec"],
+		periods:    cpu["nr_periods"],
+		throttled:  cpu["nr_throttled"],
+		limitCores: s.readCPULimit(filepath.Join(path, "cpu.max")),
+	}
+}
 
-	sample.cpuUsageUsec = cpu["usage_usec"]
-	sample.cpuUserUsec = cpu["user_usec"]
-	sample.cpuSystemUsec = cpu["system_usec"]
-	sample.cpuThrottledUsec = cpu["throttled_usec"]
-	sample.cpuPeriods = cpu["nr_periods"]
-	sample.cpuThrottled = cpu["nr_throttled"]
-	sample.cpuQuotaCores = s.readCPUQuota(filepath.Join(path, "cpu.max"))
+func (s *Service) sampleMemory(path string) *memorySample {
+	current, ok := s.readUint(filepath.Join(path, "memory.current"))
+	if !ok {
+		return nil
+	}
+	memory, ok := s.parseKeyedFile(filepath.Join(path, "memory.stat"))
+	if !ok {
+		return nil
+	}
+	sample := &memorySample{
+		current:      current,
+		anon:         memory["anon"],
+		file:         memory["file"],
+		inactiveFile: memory["inactive_file"],
+		swap:         memory["swap"],
+		pageFaults:   memory["pgfault"],
+		majorFaults:  memory["pgmajfault"],
+		limit:        s.readMemoryLimit(filepath.Join(path, "memory.max")),
+	}
+	if peak, ok := s.readUint(filepath.Join(path, "memory.peak")); ok {
+		sample.peak = &peak
+	}
+	if events, ok := s.parseKeyedFile(filepath.Join(path, "memory.events")); ok {
+		oomKills, limitHits := events["oom_kill"], events["max"]
+		sample.oomKills, sample.limitHits = &oomKills, &limitHits
+	}
+	return sample
+}
 
-	sample.blockReadBytes = io["rbytes"]
-	sample.blockWriteBytes = io["wbytes"]
-	sample.blockReadOps = io["rios"]
-	sample.blockWriteOps = io["wios"]
-
-	sample.collected = true
+func (s *Service) sampleIO(path string) *ioSample {
+	io, ok := s.parseIOStat(filepath.Join(path, "io.stat"))
+	if !ok {
+		return nil
+	}
+	return &ioSample{
+		readBytes:  io["rbytes"],
+		writeBytes: io["wbytes"],
+		readOps:    io["rios"],
+		writeOps:   io["wios"],
+	}
 }
 
 func (s *Service) containerCgroupPath(containerID string) string {
@@ -301,26 +352,18 @@ func (s *Service) containerCgroupPath(containerID string) string {
 	return filepath.Join(s.cgroupRoot, "docker", containerID)
 }
 
-func (s *Service) sampleNetwork(ctx context.Context, sample *containerSample, containerID string) {
-	info, err := s.containers.ContainerInspect(ctx, containerID)
-	if err != nil || info.State == nil || info.State.Pid <= 0 {
-		s.logger.Debug("container process unavailable", zap.String("container", sample.name), zap.Error(err))
-		return
-	}
-	if info.HostConfig != nil && info.HostConfig.NetworkMode.IsHost() {
-		return
-	}
-
-	data, err := os.ReadFile(filepath.Join(s.procRoot, strconv.Itoa(info.State.Pid), "net", "dev"))
+func (s *Service) sampleNetwork(name string, pid int) *networkSample {
+	data, err := os.ReadFile(filepath.Join(s.procRoot, strconv.Itoa(pid), "net", "dev"))
 	if err != nil {
 		s.logger.Debug("network stats unavailable",
-			zap.String("container", sample.name),
-			zap.Int("pid", info.State.Pid),
+			zap.String("container", name),
+			zap.Int("pid", pid),
 			zap.Error(err),
 		)
-		return
+		return nil
 	}
 
+	network := &networkSample{}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		name, values, found := strings.Cut(line, ":")
 		if !found {
@@ -336,26 +379,23 @@ func (s *Service) sampleNetwork(ctx context.Context, sample *containerSample, co
 			continue
 		}
 
-		sample.networkRxBytes += parseUint(fields[0])
-		sample.networkRxPackets += parseUint(fields[1])
-		sample.networkTxBytes += parseUint(fields[8])
-		sample.networkTxPackets += parseUint(fields[9])
+		network.rxBytes += parseUint(fields[0])
+		network.rxPackets += parseUint(fields[1])
+		network.txBytes += parseUint(fields[8])
+		network.txPackets += parseUint(fields[9])
 	}
+	return network
 }
 
 func (s *Service) buildStats(name string, current, previous stackSample, host HostStats) *StackStats {
 	window := current.at.Sub(previous.at).Seconds()
-	comparable := !previous.at.IsZero() && window > 0 && window <= maxSampleWindow.Seconds()
 
 	stats := &StackStats{
-		StackName:   name,
-		CollectedAt: current.at,
-		Host:        host,
-		Containers:  make([]ContainerStats, 0, len(current.containers)),
-	}
-
-	if comparable {
-		stats.SampleWindowSeconds = &window
+		StackName:           name,
+		CollectedAt:         current.at,
+		SampleWindowSeconds: window,
+		Host:                host,
+		Containers:          make([]ContainerStats, 0, len(current.containers)),
 	}
 
 	for id, sample := range current.containers {
@@ -363,47 +403,61 @@ func (s *Service) buildStats(name string, current, previous stackSample, host Ho
 			Name:        sample.name,
 			ServiceName: sample.serviceName,
 			State:       sample.state,
+			StartedAt:   sample.startedAt,
 		}
+		prior := previous.containers[id]
 
-		if sample.collected {
-			entry.CPUQuotaCores = sample.cpuQuotaCores
-			entry.CPUUserTime = sample.cpuUserUsec / 1000
-			entry.CPUSystemTime = sample.cpuSystemUsec / 1000
-
-			entry.MemoryCurrent = sample.memoryCurrent
-			entry.MemoryWorkingSet = saturatingSub(sample.memoryCurrent, sample.memoryInactiveFile)
-			entry.MemoryAnon = sample.memoryAnon
-			entry.MemoryFile = sample.memoryFile
-			entry.MemoryInactiveFile = sample.memoryInactiveFile
-			entry.MemorySwap = sample.memorySwap
-			entry.MemoryPeak = sample.memoryPeak
-			entry.MemoryLimit = sample.memoryLimit
-			entry.OOMKills = sample.oomKills
-			entry.MemoryLimitHits = sample.memoryLimitHits
-			entry.PageFaults = sample.pageFaults
-			entry.PageMajorFaults = sample.pageMajorFaults
-
-			entry.NetworkRxBytes = sample.networkRxBytes
-			entry.NetworkTxBytes = sample.networkTxBytes
-			entry.NetworkRxPackets = sample.networkRxPackets
-			entry.NetworkTxPackets = sample.networkTxPackets
-
-			entry.BlockReadBytes = sample.blockReadBytes
-			entry.BlockWriteBytes = sample.blockWriteBytes
-			entry.BlockReadOps = sample.blockReadOps
-			entry.BlockWriteOps = sample.blockWriteOps
-
-			if sample.memoryLimit > 0 {
-				entry.MemoryPercentOfLimit = ratio(entry.MemoryWorkingSet, sample.memoryLimit)
-			}
-			if host.MemoryTotal > 0 {
-				entry.MemoryPercentOfHost = ratio(entry.MemoryWorkingSet, host.MemoryTotal)
+		if cpu := sample.cpu; cpu != nil {
+			entry.CPULimitCores = cpu.limitCores
+			entry.CPUUserSeconds = seconds(cpu.userUsec)
+			entry.CPUSystemSeconds = seconds(cpu.systemUsec)
+			if prior.cpu != nil {
+				applyCPURates(&entry, cpu, prior.cpu, window, host)
 			}
 		}
 
-		prior, seen := previous.containers[id]
-		if comparable && seen && sample.collected && prior.collected {
-			s.applyRates(&entry, sample, prior, window, host)
+		if memory := sample.memory; memory != nil {
+			workingSet := saturatingSub(memory.current, memory.inactiveFile)
+			entry.MemoryWorkingSetBytes = &workingSet
+			entry.MemoryCurrentBytes = &memory.current
+			entry.MemoryAnonBytes = &memory.anon
+			entry.MemoryFileBytes = &memory.file
+			entry.MemoryInactiveFileBytes = &memory.inactiveFile
+			entry.MemorySwapBytes = &memory.swap
+			entry.MemoryPeakBytes = memory.peak
+			entry.MemoryLimitBytes = memory.limit
+			entry.OOMKills = memory.oomKills
+			entry.MemoryLimitHits = memory.limitHits
+			entry.PageFaults = &memory.pageFaults
+			entry.PageMajorFaults = &memory.majorFaults
+			if memory.limit != nil {
+				entry.MemoryPercentOfLimit = ratio(workingSet, *memory.limit)
+			}
+			if host.MemoryTotalBytes != nil {
+				entry.MemoryPercentOfHost = ratio(workingSet, *host.MemoryTotalBytes)
+			}
+		}
+
+		if network := sample.network; network != nil {
+			entry.NetworkRxBytes = &network.rxBytes
+			entry.NetworkTxBytes = &network.txBytes
+			entry.NetworkRxPackets = &network.rxPackets
+			entry.NetworkTxPackets = &network.txPackets
+			if prior.network != nil {
+				entry.NetworkRxBytesPerSecond = rate(network.rxBytes, prior.network.rxBytes, window)
+				entry.NetworkTxBytesPerSecond = rate(network.txBytes, prior.network.txBytes, window)
+			}
+		}
+
+		if io := sample.io; io != nil {
+			entry.BlockReadBytes = &io.readBytes
+			entry.BlockWriteBytes = &io.writeBytes
+			entry.BlockReadOps = &io.readOps
+			entry.BlockWriteOps = &io.writeOps
+			if prior.io != nil {
+				entry.BlockReadBytesPerSecond = rate(io.readBytes, prior.io.readBytes, window)
+				entry.BlockWriteBytesPerSecond = rate(io.writeBytes, prior.io.writeBytes, window)
+			}
 		}
 
 		stats.Containers = append(stats.Containers, entry)
@@ -416,13 +470,8 @@ func (s *Service) buildStats(name string, current, previous stackSample, host Ho
 	return stats
 }
 
-func (s *Service) applyRates(entry *ContainerStats, sample, prior containerSample, window float64, host HostStats) {
-	entry.NetworkRxBytesPerSecond = rate(sample.networkRxBytes, prior.networkRxBytes, window)
-	entry.NetworkTxBytesPerSecond = rate(sample.networkTxBytes, prior.networkTxBytes, window)
-	entry.BlockReadBytesPerSecond = rate(sample.blockReadBytes, prior.blockReadBytes, window)
-	entry.BlockWriteBytesPerSecond = rate(sample.blockWriteBytes, prior.blockWriteBytes, window)
-
-	usage := rate(sample.cpuUsageUsec, prior.cpuUsageUsec, window)
+func applyCPURates(entry *ContainerStats, cpu, prior *cpuSample, window float64, host HostStats) {
+	usage := rate(cpu.usageUsec, prior.usageUsec, window)
 	if usage == nil {
 		return
 	}
@@ -430,20 +479,24 @@ func (s *Service) applyRates(entry *ContainerStats, sample, prior containerSampl
 	cores := *usage / 1_000_000
 	entry.CPUUsageCores = &cores
 
-	if sample.cpuQuotaCores > 0 {
-		percent := cores / sample.cpuQuotaCores * 100
-		entry.CPUPercentOfQuota = &percent
+	if cpu.limitCores != nil {
+		percent := cores / *cpu.limitCores * 100
+		entry.CPUPercentOfLimit = &percent
 	}
 
-	if host.CPUCores > 0 {
-		percent := cores / float64(host.CPUCores) * 100
+	if host.CPUCores != nil && *host.CPUCores > 0 {
+		percent := cores / float64(*host.CPUCores) * 100
 		entry.CPUPercentOfHost = &percent
 	}
 
-	if periods := saturatingSub(sample.cpuPeriods, prior.cpuPeriods); periods > 0 {
-		throttled := saturatingSub(sample.cpuThrottled, prior.cpuThrottled)
-		entry.CPUThrottledPercent = ratio(throttled, periods)
+	if periods := saturatingSub(cpu.periods, prior.periods); periods > 0 {
+		entry.CPUThrottledPercent = ratio(saturatingSub(cpu.throttled, prior.throttled), periods)
 	}
+}
+
+func seconds(usec uint64) *float64 {
+	value := float64(usec) / 1_000_000
+	return &value
 }
 
 func rate(current, prior uint64, window float64) *float64 {
@@ -472,17 +525,20 @@ func saturatingSub(a, b uint64) uint64 {
 }
 
 func (s *Service) hostStats() HostStats {
-	memory := s.parseMeminfo()
-	load1, load5, load15 := s.parseLoadAverage()
+	host := HostStats{CPUCores: s.hostCPUCores()}
 
-	return HostStats{
-		MemoryTotal:     memory["MemTotal"] * 1024,
-		MemoryAvailable: memory["MemAvailable"] * 1024,
-		CPUCores:        s.hostCPUCores(),
-		Load1:           load1,
-		Load5:           load5,
-		Load15:          load15,
+	memory := s.parseMeminfo()
+	if total, ok := memory["MemTotal"]; ok {
+		bytes := total * 1024
+		host.MemoryTotalBytes = &bytes
 	}
+	if available, ok := memory["MemAvailable"]; ok {
+		bytes := available * 1024
+		host.MemoryAvailableBytes = &bytes
+	}
+
+	host.Load1, host.Load5, host.Load15 = s.parseLoadAverage()
+	return host
 }
 
 func (s *Service) parseMeminfo() map[string]uint64 {
@@ -509,36 +565,41 @@ func (s *Service) parseMeminfo() map[string]uint64 {
 			continue
 		}
 
-		values[key] = parseUint(fields[0])
+		if parsed, err := strconv.ParseUint(fields[0], 10, 64); err == nil {
+			values[key] = parsed
+		}
 	}
 
 	return values
 }
 
-func (s *Service) parseLoadAverage() (float64, float64, float64) {
+func (s *Service) parseLoadAverage() (*float64, *float64, *float64) {
 	data, err := os.ReadFile(filepath.Join(s.procRoot, "loadavg"))
 	if err != nil {
 		s.logger.Debug("host load average unavailable", zap.Error(err))
-		return 0, 0, 0
+		return nil, nil, nil
 	}
 
 	fields := strings.Fields(string(data))
 	if len(fields) < 3 {
-		return 0, 0, 0
+		return nil, nil, nil
 	}
 
-	load1, _ := strconv.ParseFloat(fields[0], 64)
-	load5, _ := strconv.ParseFloat(fields[1], 64)
-	load15, _ := strconv.ParseFloat(fields[2], 64)
+	loads := make([]*float64, 3)
+	for i := range loads {
+		if value, err := strconv.ParseFloat(fields[i], 64); err == nil {
+			loads[i] = &value
+		}
+	}
 
-	return load1, load5, load15
+	return loads[0], loads[1], loads[2]
 }
 
-func (s *Service) hostCPUCores() int {
+func (s *Service) hostCPUCores() *int {
 	data, err := os.ReadFile(filepath.Join(s.procRoot, "stat"))
 	if err != nil {
 		s.logger.Debug("host cpu count unavailable", zap.Error(err))
-		return 0
+		return nil
 	}
 
 	cores := 0
@@ -549,17 +610,16 @@ func (s *Service) hostCPUCores() int {
 		}
 	}
 
-	return cores
+	return &cores
 }
 
-func (s *Service) parseKeyedFile(path string) map[string]uint64 {
-	values := make(map[string]uint64)
-
+func (s *Service) parseKeyedFile(path string) (map[string]uint64, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return values
+		return nil, false
 	}
 
+	values := make(map[string]uint64)
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
@@ -574,17 +634,16 @@ func (s *Service) parseKeyedFile(path string) map[string]uint64 {
 		values[fields[0]] = value
 	}
 
-	return values
+	return values, true
 }
 
-func (s *Service) parseIOStat(path string) map[string]uint64 {
-	values := make(map[string]uint64)
-
+func (s *Service) parseIOStat(path string) (map[string]uint64, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return values
+		return nil, false
 	}
 
+	values := make(map[string]uint64)
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
@@ -606,50 +665,49 @@ func (s *Service) parseIOStat(path string) map[string]uint64 {
 		}
 	}
 
-	return values
+	return values, true
 }
 
-func (s *Service) readUint(path string) uint64 {
+func (s *Service) readUint(path string) (uint64, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0
+		return 0, false
 	}
 
-	return parseUint(strings.TrimSpace(string(data)))
+	value, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return value, true
 }
 
-func (s *Service) readLimit(path string) uint64 {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0
+func (s *Service) readMemoryLimit(path string) *uint64 {
+	limit, ok := s.readUint(path)
+	if !ok {
+		return nil
 	}
-
-	content := strings.TrimSpace(string(data))
-	if content == "max" {
-		return 0
-	}
-
-	return parseUint(content)
+	return &limit
 }
 
-func (s *Service) readCPUQuota(path string) float64 {
+func (s *Service) readCPULimit(path string) *float64 {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0
+		return nil
 	}
 
 	quota, period, found := strings.Cut(strings.TrimSpace(string(data)), " ")
 	if !found || quota == "max" {
-		return 0
+		return nil
 	}
 
 	quotaUsec := parseUint(quota)
 	periodUsec := parseUint(period)
 	if quotaUsec == 0 || periodUsec == 0 {
-		return 0
+		return nil
 	}
 
-	return float64(quotaUsec) / float64(periodUsec)
+	cores := float64(quotaUsec) / float64(periodUsec)
+	return &cores
 }
 
 func parseUint(value string) uint64 {

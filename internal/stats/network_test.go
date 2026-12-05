@@ -15,8 +15,15 @@ import (
 )
 
 type fakeContainer struct {
-	id, name, service, networkMode string
-	pid                            int
+	id, name, service, networkMode, startedAt, stopped string
+	pid                                                int
+}
+
+func (c fakeContainer) state() string {
+	if c.stopped != "" {
+		return c.stopped
+	}
+	return "running"
 }
 
 type fakeContainers []fakeContainer
@@ -27,7 +34,7 @@ func (f fakeContainers) ContainerList(context.Context, map[string][]string) ([]c
 		summaries = append(summaries, container.Summary{
 			ID:     c.id,
 			Names:  []string{"/" + c.name},
-			State:  "running",
+			State:  c.state(),
 			Labels: map[string]string{docker.LabelComposeService: c.service},
 		})
 	}
@@ -38,7 +45,7 @@ func (f fakeContainers) ContainerInspect(_ context.Context, id string) (containe
 	for _, c := range f {
 		if c.id == id {
 			return container.InspectResponse{ContainerJSONBase: &container.ContainerJSONBase{
-				State:      &container.State{Pid: c.pid},
+				State:      &container.State{Pid: c.pid, StartedAt: c.startedAt},
 				HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(c.networkMode)},
 			}}, nil
 		}
@@ -127,11 +134,11 @@ func TestNetworkCountersComeFromTheContainerProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	web := byName(t, first, "app-web-1")
-	if web.NetworkRxBytes != 1500 || web.NetworkTxBytes != 500 || web.NetworkRxPackets != 20 || web.NetworkTxPackets != 40 {
-		t.Fatalf("web counters rx %d tx %d rx packets %d tx packets %d", web.NetworkRxBytes, web.NetworkTxBytes, web.NetworkRxPackets, web.NetworkTxPackets)
+	if got := []uint64{value(web.NetworkRxBytes), value(web.NetworkTxBytes), value(web.NetworkRxPackets), value(web.NetworkTxPackets)}; got[0] != 1500 || got[1] != 500 || got[2] != 20 || got[3] != 40 {
+		t.Fatalf("web counters rx, tx, rx packets, tx packets: %v", got)
 	}
-	if proxy := byName(t, first, "app-proxy-1"); proxy.NetworkRxBytes != 0 || proxy.NetworkTxBytes != 0 {
-		t.Fatalf("a host-network container reported host traffic: rx %d tx %d", proxy.NetworkRxBytes, proxy.NetworkTxBytes)
+	if proxy := byName(t, first, "app-proxy-1"); proxy.NetworkRxBytes != nil || proxy.NetworkTxBytes != nil || proxy.NetworkRxBytesPerSecond != nil {
+		t.Fatalf("a host-network container reported host traffic: %+v", proxy)
 	}
 
 	f.netDev(t, 4242, map[string][2]uint64{"lo": {0, 0}, "eth0": {3000, 400}, "eth1": {500, 100}})
@@ -150,4 +157,11 @@ func TestNetworkCountersComeFromTheContainerProcess(t *testing.T) {
 	if *web.NetworkTxBytesPerSecond != 0 {
 		t.Fatalf("transmit rate %v, want 0", *web.NetworkTxBytesPerSecond)
 	}
+}
+
+func value(pointer *uint64) uint64 {
+	if pointer == nil {
+		return 1<<64 - 1
+	}
+	return *pointer
 }
