@@ -45,7 +45,7 @@ func HealthFromStatus(status string) string {
 	}
 }
 
-func Evaluate(expectedServices []string, containers []ContainerFacts) State {
+func Evaluate(expectedServices []string, servicesUnavailable error, containers []ContainerFacts) State {
 	state := State{
 		Status:  StatusDown,
 		Reasons: []string{},
@@ -108,7 +108,7 @@ func Evaluate(expectedServices []string, containers []ContainerFacts) State {
 		state.Status = StatusStopped
 	}
 
-	state.Reasons = buildReasons(state, len(expectedServices), expectedWithoutContainers, startingContainers)
+	state.Reasons = buildReasons(state, len(expectedServices), expectedWithoutContainers, startingContainers, servicesUnavailable)
 	return state
 }
 
@@ -126,10 +126,14 @@ func serviceGreen(containers []ContainerFacts) bool {
 	return running > 0
 }
 
-func buildReasons(state State, expectedServices, expectedWithoutContainers, startingContainers int) []string {
+func buildReasons(state State, expectedServices, expectedWithoutContainers, startingContainers int, servicesUnavailable error) []string {
 	reasons := []string{}
 	if expectedServices == 0 {
-		reasons = append(reasons, "compose service list unavailable")
+		if servicesUnavailable != nil {
+			reasons = append(reasons, "compose file refused or unreadable: "+servicesUnavailable.Error())
+		} else {
+			reasons = append(reasons, "compose service list unavailable")
+		}
 	}
 	if state.TotalContainers == 0 {
 		reasons = append(reasons, "no containers found")

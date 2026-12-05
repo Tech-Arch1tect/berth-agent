@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,7 +14,11 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
+	"github.com/tech-arch1tect/berth-agent/internal/logging"
+	"go.uber.org/zap"
 )
+
+const modelRetryInterval = 10 * time.Second
 
 type ComposeModel struct {
 	ProjectName     string
@@ -25,8 +28,11 @@ type ComposeModel struct {
 type ComposeModelCache struct {
 	mu            sync.RWMutex
 	models        map[string]ComposeModel
+	failures      map[string]error
+	attempts      map[string]time.Time
 	stackLocation string
 	commandExec   *docker.CommandExecutor
+	logger        *logging.Logger
 	watcher       *fsnotify.Watcher
 	ctx           context.Context
 	cancel        context.CancelFunc
@@ -41,18 +47,19 @@ type composeServiceModel struct {
 	Profiles []string `json:"profiles"`
 }
 
-func NewComposeModelCache(stackLocation string, commandExec *docker.CommandExecutor) *ComposeModelCache {
+func NewComposeModelCache(stackLocation string, commandExec *docker.CommandExecutor, logger *logging.Logger) *ComposeModelCache {
 	ctx, cancel := context.WithCancel(context.Background())
 
-	cache := &ComposeModelCache{
+	return &ComposeModelCache{
 		models:        make(map[string]ComposeModel),
+		failures:      make(map[string]error),
+		attempts:      make(map[string]time.Time),
 		stackLocation: stackLocation,
 		commandExec:   commandExec,
+		logger:        logger.With(zap.String("component", "compose-model-cache")),
 		ctx:           ctx,
 		cancel:        cancel,
 	}
-
-	return cache
 }
 
 func (c *ComposeModelCache) Start() error {
@@ -63,7 +70,7 @@ func (c *ComposeModelCache) Start() error {
 	c.watcher = watcher
 
 	if err := c.loadAllStackModels(); err != nil {
-		log.Printf("Warning: failed to load initial stack models: %v", err)
+		c.logger.Warn("Failed to load initial stack models", zap.Error(err))
 	}
 
 	if err := c.setupWatchers(); err != nil {
@@ -84,11 +91,30 @@ func (c *ComposeModelCache) Stop() {
 	}
 }
 
-func (c *ComposeModelCache) Get(stackName string) (ComposeModel, bool) {
+func (c *ComposeModelCache) Model(stackName string) (ComposeModel, error) {
+	c.mu.Lock()
+	model, loaded := c.models[stackName]
+	lastAttempt, attempted := c.attempts[stackName]
+	retry := !loaded && (!attempted || time.Since(lastAttempt) >= modelRetryInterval)
+	if retry {
+		c.attempts[stackName] = time.Now()
+	}
+	failure := c.failures[stackName]
+	c.mu.Unlock()
+
+	if loaded {
+		return model, nil
+	}
+	if !retry {
+		return ComposeModel{}, failure
+	}
+
+	if err := c.loadStackModel(stackName); err != nil {
+		return ComposeModel{}, err
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	model, exists := c.models[stackName]
-	return model, exists
+	return c.models[stackName], c.failures[stackName]
 }
 
 func (c *ComposeModelCache) StackForProject(projectName string) (string, bool) {
@@ -112,11 +138,7 @@ func (c *ComposeModelCache) loadAllStackModels() error {
 		if !entry.IsDir() {
 			continue
 		}
-
-		stackName := entry.Name()
-		if err := c.loadStackModel(stackName); err != nil {
-			log.Printf("Warning: failed to load compose model for stack %s: %v", stackName, err)
-		}
+		_ = c.loadStackModel(entry.Name())
 	}
 
 	return nil
@@ -125,23 +147,36 @@ func (c *ComposeModelCache) loadAllStackModels() error {
 func (c *ComposeModelCache) loadStackModel(stackName string) error {
 	stackPath := filepath.Join(c.stackLocation, stackName)
 
+	c.mu.Lock()
+	c.attempts[stackName] = time.Now()
+	c.mu.Unlock()
+
 	if _, err := docker.FindComposeFiles(stackPath); errors.Is(err, docker.ErrNoComposeFile) {
 		c.mu.Lock()
 		delete(c.models, stackName)
+		delete(c.failures, stackName)
 		c.mu.Unlock()
 		return nil
 	}
 
 	model, err := c.loadComposeModel(stackName)
 	if err != nil {
-		return fmt.Errorf("failed to load compose model: %w", err)
+		c.mu.Lock()
+		c.failures[stackName] = err
+		c.mu.Unlock()
+		c.logger.Warn("Failed to load compose model", zap.String("stack", stackName), zap.Error(err))
+		return err
 	}
 
 	c.mu.Lock()
 	c.models[stackName] = model
+	delete(c.failures, stackName)
 	c.mu.Unlock()
 
-	log.Printf("Loaded compose model for stack %s: project %q, %d default services", stackName, model.ProjectName, len(model.DefaultServices))
+	c.logger.Info("Loaded compose model",
+		zap.String("stack", stackName),
+		zap.String("project", model.ProjectName),
+		zap.Int("default_services", len(model.DefaultServices)))
 	return nil
 }
 
@@ -195,7 +230,7 @@ func (c *ComposeModelCache) setupWatchers() error {
 
 		stackDir := filepath.Join(c.stackLocation, entry.Name())
 		if err := c.watcher.Add(stackDir); err != nil {
-			log.Printf("Warning: failed to watch directory %s: %v", stackDir, err)
+			c.logger.Warn("Failed to watch stack directory", zap.String("path", stackDir), zap.Error(err))
 		}
 	}
 
@@ -216,9 +251,13 @@ func (c *ComposeModelCache) watchLoop() {
 			if !ok {
 				return
 			}
-			log.Printf("File watcher error: %v", err)
+			c.logger.Warn("File watcher error", zap.Error(err))
 		}
 	}
+}
+
+func reloadsComposeModel(path string) bool {
+	return strings.HasSuffix(path, ".yml") || strings.HasSuffix(path, ".yaml") || filepath.Base(path) == ".env"
 }
 
 func (c *ComposeModelCache) handleFileEvent(event fsnotify.Event) {
@@ -226,24 +265,22 @@ func (c *ComposeModelCache) handleFileEvent(event fsnotify.Event) {
 		if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
 			if filepath.Dir(event.Name) == c.stackLocation {
 				stackName := filepath.Base(event.Name)
-				log.Printf("New stack directory created: %s", stackName)
+				c.logger.Info("New stack directory created", zap.String("stack", stackName))
 
 				if err := c.watcher.Add(event.Name); err != nil {
-					log.Printf("Warning: failed to watch new directory %s: %v", event.Name, err)
+					c.logger.Warn("Failed to watch new stack directory", zap.String("path", event.Name), zap.Error(err))
 				}
 
 				go func() {
 					time.Sleep(500 * time.Millisecond)
-					if err := c.loadStackModel(stackName); err != nil {
-						log.Printf("Failed to load compose model for new stack %s: %v", stackName, err)
-					}
+					_ = c.loadStackModel(stackName)
 				}()
 				return
 			}
 		}
 	}
 
-	if !strings.HasSuffix(event.Name, ".yml") && !strings.HasSuffix(event.Name, ".yaml") {
+	if !reloadsComposeModel(event.Name) {
 		return
 	}
 
@@ -255,12 +292,10 @@ func (c *ComposeModelCache) handleFileEvent(event fsnotify.Event) {
 		return
 	}
 
-	log.Printf("Compose file changed: %s (event: %s)", event.Name, event.Op)
+	c.logger.Debug("Compose input changed", zap.String("path", event.Name), zap.String("event", event.Op.String()))
 
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		if err := c.loadStackModel(stackName); err != nil {
-			log.Printf("Failed to reload compose model for %s: %v", stackName, err)
-		}
+		_ = c.loadStackModel(stackName)
 	}()
 }

@@ -331,7 +331,7 @@ func (s *Service) leftoversOf(name string) ([]string, error) {
 }
 
 func NewService(cfg *config.Config, dockerClient *docker.Client, commandExec *docker.CommandExecutor, logger *logging.Logger) *Service {
-	cache := NewComposeModelCache(cfg.StackLocation, commandExec)
+	cache := NewComposeModelCache(cfg.StackLocation, commandExec, logger)
 
 	service := &Service{
 		stackLocation:        cfg.StackLocation,
@@ -376,14 +376,18 @@ func (s *Service) ListStacks() ([]Stack, error) {
 		}
 
 		stackName := entry.Name()
-		model, _ := s.serviceCache.Get(stackName)
+		model, modelErr := s.serviceCache.Model(stackName)
 		state := s.evaluateStack(stackName)
+		total := len(model.DefaultServices)
+		if modelErr != nil && total == 0 {
+			total = state.TotalContainers
+		}
 
 		s.logger.Debug("Discovered stack",
 			zap.String("stack", stackName),
 			zap.String("compose_file", files.Main),
 			zap.Bool("is_healthy", state.Healthy),
-			zap.Int("total_containers", len(model.DefaultServices)),
+			zap.Int("total_containers", total),
 			zap.Int("running_containers", state.RunningContainers))
 
 		stacks = append(stacks, Stack{
@@ -391,7 +395,7 @@ func (s *Service) ListStacks() ([]Stack, error) {
 			Path:              stackPath,
 			ComposeFile:       files.Main,
 			IsHealthy:         state.Healthy,
-			TotalContainers:   len(model.DefaultServices),
+			TotalContainers:   total,
 			RunningContainers: state.RunningContainers,
 			HealthDetails:     healthDetailsFrom(state),
 		})
@@ -758,7 +762,7 @@ func (s *Service) getContainerInfoViaAPI(stackName string) (map[string][]Contain
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	model, _ := s.serviceCache.Get(stackName)
+	model, _ := s.serviceCache.Model(stackName)
 	stackPath := filepath.Join(s.stackLocation, stackName)
 
 	apiContainers, err := s.listStackSummaries(ctx, stackPath, model.ProjectName)
@@ -1819,7 +1823,7 @@ func (s *Service) GetStacksSummary(patterns []string) (*StackStatistics, error) 
 }
 
 func (s *Service) evaluateStack(stackName string) stackstate.State {
-	model, _ := s.serviceCache.Get(stackName)
+	model, modelErr := s.serviceCache.Model(stackName)
 
 	stackPath := filepath.Join(s.stackLocation, stackName)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1830,7 +1834,7 @@ func (s *Service) evaluateStack(stackName string) stackstate.State {
 		s.logger.Debug("Failed to list containers for stack state",
 			zap.String("stack", stackName),
 			zap.Error(err))
-		return stackstate.Evaluate(model.DefaultServices, nil)
+		return stackstate.Evaluate(model.DefaultServices, modelErr, nil)
 	}
 
 	facts := make([]stackstate.ContainerFacts, 0, len(summaries))
@@ -1842,7 +1846,7 @@ func (s *Service) evaluateStack(stackName string) stackstate.State {
 		})
 	}
 
-	state := stackstate.Evaluate(model.DefaultServices, facts)
+	state := stackstate.Evaluate(model.DefaultServices, modelErr, facts)
 	s.logger.Debug("Stack state evaluated",
 		zap.String("stack", stackName),
 		zap.String("status", state.Status),
