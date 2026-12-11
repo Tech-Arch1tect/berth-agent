@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/tech-arch1tect/berth-agent/internal/agentsign"
 	"github.com/tech-arch1tect/berth-agent/internal/archive"
@@ -264,7 +265,16 @@ func (s *Service) runComposeOperation(ctx context.Context, operation *Operation,
 		defer os.RemoveAll(tempDockerConfig)
 	}
 
-	cmd, err := s.buildCommand(operation.StackName, request)
+	commandCtx := ctx
+	var output *outputBudget
+	if request.Command == "exec" {
+		var cancel context.CancelFunc
+		commandCtx, cancel = context.WithTimeout(ctx, time.Duration(request.TimeoutSeconds)*time.Second)
+		defer cancel()
+		output = &outputBudget{remaining: maxExecOutputBytes}
+	}
+
+	cmd, err := s.buildCommand(commandCtx, operation.StackName, request)
 	if err != nil {
 		s.updateOperationStatus(operationID, "failed", nil)
 		operation.Broadcaster.BroadcastError(fmt.Sprintf("Failed to prepare the compose command: %v", err))
@@ -311,19 +321,26 @@ func (s *Service) runComposeOperation(ctx context.Context, operation *Operation,
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		s.streamOutputToBroadcaster(ctx, stdout, operation.Broadcaster, StreamTypeStdout)
+		s.streamOutputToBroadcaster(ctx, stdout, operation.Broadcaster, StreamTypeStdout, output)
 	}()
 
 	go func() {
 		defer wg.Done()
-		s.streamOutputToBroadcaster(ctx, stderr, operation.Broadcaster, StreamTypeStderr)
+		s.streamOutputToBroadcaster(ctx, stderr, operation.Broadcaster, StreamTypeStderr, output)
 	}()
 
 	wg.Wait()
 
 	duration := time.Since(operation.StartTime)
 	if err := cmd.Wait(); err != nil {
-		if exitError, ok := err.(*exec.ExitError); ok {
+		if errors.Is(commandCtx.Err(), context.DeadlineExceeded) {
+			reason := fmt.Sprintf("the command did not finish within %d seconds and was stopped; it may still be running in the container", request.TimeoutSeconds)
+			s.updateOperationStatus(operationID, "failed", nil)
+			operation.Broadcaster.BroadcastError(reason)
+			s.auditService.LogOperationEvent(audit.EventOperationFailed, "", operation.StackName, operationID, operation.Request.Command, false, reason, duration.Milliseconds(), map[string]any{
+				"services": operation.Request.Services,
+			})
+		} else if exitError, ok := err.(*exec.ExitError); ok {
 			exitCode := exitError.ExitCode()
 			s.logger.Warn("operation completed with non-zero exit code",
 				zap.String("operation_id", operationID),
@@ -370,7 +387,30 @@ func (s *Service) runComposeOperation(ctx context.Context, operation *Operation,
 	}
 }
 
-func (s *Service) streamOutputToBroadcaster(ctx context.Context, reader io.Reader, broadcaster *Broadcaster, streamType StreamMessageType) {
+type outputBudget struct {
+	mu        sync.Mutex
+	remaining int
+	exhausted bool
+}
+
+func (b *outputBudget) admit(line string) (admit, announceTruncation bool) {
+	if b == nil {
+		return true, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.exhausted {
+		return false, false
+	}
+	if len(line)+1 > b.remaining {
+		b.exhausted = true
+		return false, true
+	}
+	b.remaining -= len(line) + 1
+	return true, false
+}
+
+func (s *Service) streamOutputToBroadcaster(ctx context.Context, reader io.Reader, broadcaster *Broadcaster, streamType StreamMessageType, output *outputBudget) {
 	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
 		select {
@@ -378,7 +418,12 @@ func (s *Service) streamOutputToBroadcaster(ctx context.Context, reader io.Reade
 			return
 		default:
 			line := scanner.Text()
-			broadcaster.Broadcast(streamType, line)
+			admit, announceTruncation := output.admit(line)
+			if admit {
+				broadcaster.Broadcast(streamType, line)
+			} else if announceTruncation {
+				broadcaster.Broadcast(StreamTypeStderr, fmt.Sprintf("output truncated after %d KiB", maxExecOutputBytes>>10))
+			}
 		}
 	}
 }
@@ -653,7 +698,11 @@ func (s *Service) createTempDockerConfigWithBroadcast(ctx context.Context, crede
 	return tempDir, nil
 }
 
-func (s *Service) buildCommand(stackName string, req OperationRequest) (*exec.Cmd, error) {
+func (s *Service) buildCommand(ctx context.Context, stackName string, req OperationRequest) (*exec.Cmd, error) {
+	if req.Command == "exec" {
+		return s.commandExec.ComposeCommand(ctx, stackName, append([]string{"exec", "-T", req.Services[0]}, req.Options...)...)
+	}
+
 	args := []string{req.Command}
 
 	filteredOptions := make([]string, 0, len(req.Options))
@@ -670,7 +719,7 @@ func (s *Service) buildCommand(stackName string, req OperationRequest) (*exec.Cm
 	args = append(args, filteredOptions...)
 	args = append(args, req.Services...)
 
-	return s.commandExec.ComposeCommand(context.Background(), stackName, args...)
+	return s.commandExec.ComposeCommand(ctx, stackName, args...)
 }
 
 func (s *Service) handleCreateArchive(ctx context.Context, operation *Operation, stackPath string, writer archive.ProgressWriter) error {

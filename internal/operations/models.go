@@ -14,6 +14,7 @@ type OperationRequest struct {
 	RegistryCredentials []registryauth.Credential `json:"registry_credentials,omitempty"`
 	BackupPassword      string                    `json:"backup_password,omitempty"`
 	S3Repository        *backup.S3Repository      `json:"s3_repository,omitempty"`
+	TimeoutSeconds      int                       `json:"timeout_seconds,omitempty"`
 }
 
 type OperationResponse struct {

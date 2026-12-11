@@ -44,7 +44,14 @@ var validCommands = map[string]bool{
 	"extract-archive": true,
 	"create-backup":   true,
 	"restore-backup":  true,
+	"exec":            true,
 }
+
+const (
+	maxExecTimeoutSeconds = 86400
+	maxExecArguments      = 256
+	maxExecOutputBytes    = 64 << 10
+)
 
 var validOptions = map[string]map[string]bool{
 	"up": {
@@ -145,6 +152,12 @@ func ValidateOperationRequest(req OperationRequest, maxScale int) error {
 	if err := req.S3Repository.Validate(); err != nil {
 		return fmt.Errorf("%w: %s", ErrInvalidOption, err)
 	}
+	if req.Command == "exec" {
+		return validateExecRequest(req)
+	}
+	if req.TimeoutSeconds != 0 {
+		return fmt.Errorf("%w: %s does not accept a timeout", ErrInvalidOption, req.Command)
+	}
 
 	// Handle archive commands separately
 	if req.Command == "create-archive" {
@@ -217,6 +230,25 @@ func validateCreateBackupRequest(req OperationRequest) error {
 	}
 	if stop && pause {
 		return fmt.Errorf("%w: --stop and --pause are mutually exclusive", ErrInvalidOption)
+	}
+	return nil
+}
+
+func validateExecRequest(req OperationRequest) error {
+	if len(req.Services) != 1 {
+		return fmt.Errorf("%w: exec runs in exactly one service", ErrInvalidOption)
+	}
+	if err := validation.ValidateServiceName(req.Services[0]); err != nil {
+		return err
+	}
+	if len(req.Options) == 0 || len(req.Options) > maxExecArguments {
+		return fmt.Errorf("%w: exec needs between 1 and %d command arguments", ErrInvalidOption, maxExecArguments)
+	}
+	if req.Options[0] == "" || slices.ContainsFunc(req.Options, func(argument string) bool { return strings.ContainsRune(argument, 0) }) {
+		return fmt.Errorf("%w: exec arguments cannot contain NUL characters and the command cannot be empty", ErrInvalidOption)
+	}
+	if req.TimeoutSeconds < 1 || req.TimeoutSeconds > maxExecTimeoutSeconds {
+		return fmt.Errorf("%w: exec needs a timeout between 1 and %d seconds", ErrInvalidOption, maxExecTimeoutSeconds)
 	}
 	return nil
 }
