@@ -5,19 +5,19 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/tech-arch1tect/berth-agent/composeoptions"
 	"github.com/tech-arch1tect/berth-agent/internal/archive"
 	"github.com/tech-arch1tect/berth-agent/internal/registryauth"
 	"github.com/tech-arch1tect/berth-agent/internal/validation"
 )
 
 var (
-	ErrInvalidCommand   = errors.New("invalid command")
-	ErrInvalidOption    = errors.New("invalid option")
-	ErrCommandInjection = errors.New("command injection detected")
+	ErrInvalidCommand   = composeoptions.ErrInvalidCommand
+	ErrInvalidOption    = composeoptions.ErrInvalidOption
+	ErrCommandInjection = composeoptions.ErrCommandInjection
 	ErrInvalidRegistry  = errors.New("invalid registry credential")
 )
 
@@ -52,87 +52,6 @@ const (
 	maxExecArguments      = 256
 	maxExecOutputBytes    = 64 << 10
 )
-
-var validOptions = map[string]map[string]bool{
-	"up": {
-		"-d":                     true,
-		"--detach":               true,
-		"--always-recreate-deps": true,
-		"--build":                true,
-		"--dry-run":              true,
-		"--force-recreate":       true,
-		"--no-build":             true,
-		"--no-deps":              true,
-		"--no-recreate":          true,
-		"--no-start":             true,
-		"--pull":                 true,
-		"--quiet-build":          true,
-		"--quiet-pull":           true,
-		"--remove-orphans":       true,
-		"-V":                     true,
-		"--renew-anon-volumes":   true,
-		"--scale":                true,
-		"-t":                     true,
-		"--timeout":              true,
-		"--wait":                 true,
-		"--wait-timeout":         true,
-		"--yes":                  true,
-	},
-	"down": {
-		"--dry-run":        true,
-		"--remove-orphans": true,
-		"--rmi":            true,
-		"-v":               true,
-		"--volumes":        true,
-		"-t":               true,
-		"--timeout":        true,
-	},
-	"start": {
-		"--dry-run":      true,
-		"--wait":         true,
-		"--wait-timeout": true,
-	},
-	"stop": {
-		"-t":        true,
-		"--timeout": true,
-		"--dry-run": true,
-	},
-	"restart": {
-		"-t":        true,
-		"--timeout": true,
-		"--no-deps": true,
-		"--dry-run": true,
-	},
-	"pull": {
-		"-q":                     true,
-		"--quiet":                true,
-		"--ignore-buildable":     true,
-		"--ignore-pull-failures": true,
-		"--include-deps":         true,
-		"--policy":               true,
-		"--dry-run":              true,
-	},
-}
-
-var validOptionValues = map[string]map[string]bool{
-	"--pull": {
-		"always":  true,
-		"missing": true,
-		"never":   true,
-	},
-	"--rmi": {
-		"local": true,
-		"all":   true,
-	},
-	"--policy": {
-		"missing": true,
-		"always":  true,
-	},
-}
-
-var numericValueRegex = regexp.MustCompile(`^\d+$`)
-
-var scaleValueRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*=\d+$`)
 
 func ValidateOperationRequest(req OperationRequest, maxScale int) error {
 	if !validCommands[req.Command] {
@@ -173,13 +92,7 @@ func ValidateOperationRequest(req OperationRequest, maxScale int) error {
 		return validateRestoreBackupRequest(req)
 	}
 
-	// Handle Docker commands
-	commandOptions, exists := validOptions[req.Command]
-	if !exists {
-		return ErrInvalidCommand
-	}
-
-	if err := validateOptions(req.Options, commandOptions, maxScale); err != nil {
+	if err := composeoptions.Validate(req.Command, req.Options, maxScale); err != nil {
 		return err
 	}
 
@@ -277,7 +190,7 @@ func validateRestoreBackupRequest(req OperationRequest) error {
 				return fmt.Errorf("%w: --component requires a value", ErrInvalidOption)
 			}
 			i++
-			if options[i] == "" || containsDangerousChars(options[i]) {
+			if options[i] == "" || composeoptions.ContainsDangerousChars(options[i]) {
 				return fmt.Errorf("%w: invalid component id", ErrInvalidOption)
 			}
 		case "--stop", "--keep-extra-files", "--sparse":
@@ -291,109 +204,4 @@ func validateRestoreBackupRequest(req OperationRequest) error {
 		return fmt.Errorf("%w: restore-backup requires --backup-id", ErrInvalidOption)
 	}
 	return nil
-}
-
-func validateOptions(options []string, validOpts map[string]bool, maxScale int) error {
-	i := 0
-	for i < len(options) {
-		option := options[i]
-
-		if containsDangerousChars(option) {
-			return ErrCommandInjection
-		}
-
-		if strings.HasPrefix(option, "--") && strings.Contains(option, "=") {
-
-			parts := strings.SplitN(option, "=", 2)
-			if len(parts) != 2 {
-				return ErrInvalidOption
-			}
-
-			optionName := parts[0]
-			optionValue := parts[1]
-
-			if !validOpts[optionName] {
-				return ErrInvalidOption
-			}
-
-			if err := validateOptionValue(optionName, optionValue, maxScale); err != nil {
-				return err
-			}
-		} else if validOpts[option] {
-
-			if requiresValue(option) {
-				if i+1 >= len(options) {
-					return fmt.Errorf("%w: %s requires a value", ErrInvalidOption, option)
-				}
-				i++
-				value := options[i]
-				if err := validateOptionValue(option, value, maxScale); err != nil {
-					return err
-				}
-			}
-		} else {
-			return ErrInvalidOption
-		}
-
-		i++
-	}
-
-	return nil
-}
-
-func validateOptionValue(option, value string, maxScale int) error {
-
-	if containsDangerousChars(value) {
-		return ErrCommandInjection
-	}
-
-	if validValues, exists := validOptionValues[option]; exists {
-		if !validValues[value] {
-			return ErrInvalidOption
-		}
-	}
-
-	if option == "-t" || option == "--timeout" || option == "--wait-timeout" {
-		if !numericValueRegex.MatchString(value) {
-			return ErrInvalidOption
-		}
-	}
-
-	if option == "--scale" {
-		if !scaleValueRegex.MatchString(value) {
-			return ErrInvalidOption
-		}
-		count, err := strconv.Atoi(value[strings.LastIndex(value, "=")+1:])
-		if err != nil || count > maxScale {
-			return fmt.Errorf("%w: --scale replica count must be a number no greater than %d", ErrInvalidOption, maxScale)
-		}
-	}
-
-	return nil
-}
-
-func requiresValue(option string) bool {
-	valueOptions := []string{
-		"-t", "--timeout", "--wait-timeout",
-		"--pull", "--rmi", "--policy", "--scale",
-	}
-
-	return slices.Contains(valueOptions, option)
-}
-
-func containsDangerousChars(input string) bool {
-
-	dangerousPatterns := []string{
-		";", "&", "|", "&&", "||", "$", "`",
-		"$(", ")", "{", "}", "<", ">", ">>",
-		"\\", "'", "\"", "\n", "\r", "\t",
-	}
-
-	for _, pattern := range dangerousPatterns {
-		if strings.Contains(input, pattern) {
-			return true
-		}
-	}
-
-	return false
 }
