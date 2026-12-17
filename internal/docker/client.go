@@ -21,6 +21,7 @@ const (
 	LabelComposeProject         = "com.docker.compose.project"
 	LabelComposeService         = "com.docker.compose.service"
 	LabelComposeContainerNumber = "com.docker.compose.container-number"
+	LabelComposeOneOff          = "com.docker.compose.oneoff"
 	LabelComposeWorkingDir      = "com.docker.compose.project.working_dir"
 )
 

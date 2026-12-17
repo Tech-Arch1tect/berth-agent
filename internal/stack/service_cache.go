@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -15,14 +14,17 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
+	"github.com/tech-arch1tect/berth-agent/internal/stackstate"
 	"go.uber.org/zap"
 )
 
 const modelRetryInterval = 10 * time.Second
 
+const oneShotLabel = "berth.health.one-shot"
+
 type ComposeModel struct {
-	ProjectName     string
-	DefaultServices []string
+	ProjectName string
+	Services    []stackstate.ServiceSpec
 }
 
 type ComposeModelCache struct {
@@ -44,7 +46,13 @@ type composeFileModel struct {
 }
 
 type composeServiceModel struct {
-	Profiles []string `json:"profiles"`
+	Profiles  []string                          `json:"profiles"`
+	Labels    map[string]string                 `json:"labels"`
+	DependsOn map[string]composeDependencyModel `json:"depends_on"`
+}
+
+type composeDependencyModel struct {
+	Condition string `json:"condition"`
 }
 
 func NewComposeModelCache(stackLocation string, commandExec *docker.CommandExecutor, logger *logging.Logger) *ComposeModelCache {
@@ -176,7 +184,7 @@ func (c *ComposeModelCache) loadStackModel(stackName string) error {
 	c.logger.Info("Loaded compose model",
 		zap.String("stack", stackName),
 		zap.String("project", model.ProjectName),
-		zap.Int("default_services", len(model.DefaultServices)))
+		zap.Int("services", len(model.Services)))
 	return nil
 }
 
@@ -203,17 +211,23 @@ func parseComposeModel(output []byte) (ComposeModel, error) {
 		return ComposeModel{}, fmt.Errorf("failed to parse compose config: %w", err)
 	}
 
-	model := ComposeModel{
-		ProjectName:     parsed.Name,
-		DefaultServices: []string{},
-	}
-	for service, definition := range parsed.Services {
-		if len(definition.Profiles) == 0 {
-			model.DefaultServices = append(model.DefaultServices, service)
+	awaitedToComplete := map[string]bool{}
+	for _, definition := range parsed.Services {
+		for dependency, condition := range definition.DependsOn {
+			if condition.Condition == "service_completed_successfully" {
+				awaitedToComplete[dependency] = true
+			}
 		}
 	}
-	sort.Strings(model.DefaultServices)
 
+	model := ComposeModel{ProjectName: parsed.Name, Services: []stackstate.ServiceSpec{}}
+	for service, definition := range parsed.Services {
+		model.Services = append(model.Services, stackstate.ServiceSpec{
+			Name:     service,
+			OneShot:  awaitedToComplete[service] || definition.Labels[oneShotLabel] == "true",
+			Optional: len(definition.Profiles) > 0,
+		})
+	}
 	return model, nil
 }
 

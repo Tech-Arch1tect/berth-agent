@@ -168,36 +168,6 @@ func (h *Handler) GetStackEnvironmentVariables(c echo.Context) error {
 	return common.SendSuccess(c, envVars)
 }
 
-func (h *Handler) GetStacksSummary(c echo.Context) error {
-	patternsParam := c.QueryParam("patterns")
-	var patterns []string
-
-	if patternsParam != "" {
-		patterns = strings.Split(patternsParam, ",")
-		for i, pattern := range patterns {
-			patterns[i] = strings.TrimSpace(pattern)
-		}
-	}
-
-	if len(patterns) == 0 {
-		patterns = []string{"*"}
-	}
-
-	summary, err := h.service.GetStacksSummary(patterns)
-	if err != nil {
-		h.auditService.LogStackEvent(audit.EventStackGetSummary, c.RealIP(), "", false, err.Error(), map[string]any{
-			"patterns": patterns,
-		})
-		return common.SendInternalError(c, err.Error())
-	}
-
-	h.auditService.LogStackEvent(audit.EventStackGetSummary, c.RealIP(), "", true, "", map[string]any{
-		"patterns": patterns,
-	})
-
-	return common.SendSuccess(c, summary)
-}
-
 func (h *Handler) GetContainerImageDetails(c echo.Context) error {
 	stackName := c.Param("name")
 	if stackName == "" {

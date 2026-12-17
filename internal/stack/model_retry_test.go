@@ -91,7 +91,7 @@ func TestAStackRefusedAtFirstLoadRecoversWithoutAFileChange(t *testing.T) {
 	cache.mu.Unlock()
 
 	model, err := cache.Model("app")
-	if err != nil || len(model.DefaultServices) != 1 || model.DefaultServices[0] != "web" {
+	if err != nil || len(model.Services) != 1 || model.Services[0].Name != "web" {
 		t.Fatalf("after the grant the stack has %+v, %v", model, err)
 	}
 }
@@ -109,13 +109,13 @@ func TestAnEnvChangeReloadsTheStack(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if model, _ := cache.Model("app"); len(model.DefaultServices) == 2 {
+		if model, _ := cache.Model("app"); len(model.Services) == 2 {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	model, _ := cache.Model("app")
-	t.Fatalf("services after an .env change: %v", model.DefaultServices)
+	t.Fatalf("services after an .env change: %v", model.Services)
 }
 
 func TestHealthNamesWhyTheServiceListIsMissing(t *testing.T) {

@@ -19,7 +19,6 @@ const (
 	EventStackList          = "stack.list"
 	EventStackCreate        = "stack.create"
 	EventStackGetDetails    = "stack.get_details"
-	EventStackGetSummary    = "stack.get_summary"
 	EventStackGetEnvVars    = "stack.get_env_vars"
 	EventStackGetNetworks   = "stack.get_networks"
 	EventStackGetVolumes    = "stack.get_volumes"
@@ -79,7 +78,7 @@ func GetEventCategory(eventType string) string {
 		EventFileUpload, EventFileDownload, EventFileListDir, EventFileDirStats:
 		return "file"
 
-	case EventStackList, EventStackCreate, EventStackGetDetails, EventStackGetSummary,
+	case EventStackList, EventStackCreate, EventStackGetDetails,
 		EventStackGetEnvVars, EventStackGetNetworks, EventStackGetVolumes,
 		EventStackGetImages, EventStackGetCompose, EventStackUpdateCompose, EventStackSetComposeGrants:
 		return "stack"
@@ -127,7 +126,7 @@ func GetEventSeverity(eventType string) string {
 		EventVulnscanStarted, EventVulnscanCompleted:
 		return "medium"
 
-	case EventStackList, EventStackGetSummary, EventStackGetNetworks, EventStackGetVolumes,
+	case EventStackList, EventStackGetNetworks, EventStackGetVolumes,
 		EventStackGetImages, EventFileListDir, EventFileDirStats, EventContainerLogs,
 		EventContainerStats, EventImageCheckUpdates, EventVulnscanRetrieved,
 		EventVulnscanStatus, EventMaintenanceGetInfo, EventOperationStreamed,

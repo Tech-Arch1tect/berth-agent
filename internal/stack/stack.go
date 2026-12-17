@@ -31,6 +31,7 @@ type Stack struct {
 	Name              string              `json:"name"`
 	Path              string              `json:"path"`
 	ComposeFile       string              `json:"compose_file"`
+	Status            string              `json:"status"`
 	IsHealthy         bool                `json:"is_healthy"`
 	TotalContainers   int                 `json:"total_containers"`
 	RunningContainers int                 `json:"running_containers"`
@@ -38,17 +39,20 @@ type Stack struct {
 }
 
 type StackHealthDetails struct {
-	Percentage     int      `json:"percentage"`
-	HealthyCount   int      `json:"healthy_count"`
-	UnhealthyCount int      `json:"unhealthy_count"`
-	StoppedCount   int      `json:"stopped_count"`
-	Reasons        []string `json:"reasons"`
+	Percentage       int      `json:"percentage"`
+	ReadyServices    int      `json:"ready_services"`
+	RequiredServices int      `json:"required_services"`
+	HealthyCount     int      `json:"healthy_count"`
+	UnhealthyCount   int      `json:"unhealthy_count"`
+	StoppedCount     int      `json:"stopped_count"`
+	Reasons          []string `json:"reasons"`
 }
 
 type StackDetails struct {
 	Name        string           `json:"name"`
 	Path        string           `json:"path"`
 	ComposeFile string           `json:"compose_file"`
+	Status      string           `json:"status"`
 	Services    []ComposeService `json:"services"`
 }
 
@@ -56,6 +60,9 @@ type ComposeService struct {
 	Name       string      `json:"name"`
 	Image      string      `json:"image,omitempty"`
 	Ports      []string    `json:"ports,omitempty"`
+	State      string      `json:"state"`
+	OneShot    bool        `json:"one_shot"`
+	Optional   bool        `json:"optional"`
 	Containers []Container `json:"containers"`
 }
 
@@ -229,12 +236,6 @@ type ServiceEnvironment struct {
 	Variables   []EnvironmentVariable `json:"variables"`
 }
 
-type StackStatistics struct {
-	TotalStacks     int `json:"total_stacks"`
-	HealthyStacks   int `json:"healthy_stacks"`
-	UnhealthyStacks int `json:"unhealthy_stacks"`
-}
-
 type ContainerImageDetails struct {
 	ContainerName string              `json:"container_name"`
 	ImageID       string              `json:"image_id"`
@@ -383,26 +384,22 @@ func (s *Service) ListStacks() ([]Stack, error) {
 		}
 
 		stackName := entry.Name()
-		model, modelErr := s.serviceCache.Model(stackName)
 		state := s.evaluateStack(stackName)
-		total := len(model.DefaultServices)
-		if modelErr != nil && total == 0 {
-			total = state.TotalContainers
-		}
 
 		s.logger.Debug("Discovered stack",
 			zap.String("stack", stackName),
 			zap.String("compose_file", files.Main),
-			zap.Bool("is_healthy", state.Healthy),
-			zap.Int("total_containers", total),
+			zap.String("status", state.Status),
+			zap.Int("total_containers", state.TotalContainers),
 			zap.Int("running_containers", state.RunningContainers))
 
 		stacks = append(stacks, Stack{
 			Name:              stackName,
 			Path:              stackPath,
 			ComposeFile:       files.Main,
+			Status:            state.Status,
 			IsHealthy:         state.Healthy,
-			TotalContainers:   total,
+			TotalContainers:   state.TotalContainers,
 			RunningContainers: state.RunningContainers,
 			HealthDetails:     healthDetailsFrom(state),
 		})
@@ -475,7 +472,7 @@ func (s *Service) CreateStack(name string) (*Stack, error) {
 		Name:        name,
 		Path:        stackPath,
 		ComposeFile: "docker-compose.yml",
-		IsHealthy:   false,
+		Status:      stackstate.StackDown,
 	}, nil
 }
 
@@ -512,6 +509,7 @@ func (s *Service) GetStackDetails(name string) (*StackDetails, error) {
 
 	type containerData struct {
 		containers map[string][]Container
+		facts      []stackstate.ContainerFacts
 		err        error
 	}
 
@@ -524,8 +522,8 @@ func (s *Service) GetStackDetails(name string) (*StackDetails, error) {
 	}()
 
 	go func() {
-		containers, err := s.getContainerInfoViaAPI(name)
-		containerChan <- containerData{containers: containers, err: err}
+		containers, facts, err := s.getContainerInfoViaAPI(name)
+		containerChan <- containerData{containers: containers, facts: facts, err: err}
 	}()
 
 	composeResult := <-composeChan
@@ -541,7 +539,18 @@ func (s *Service) GetStackDetails(name string) (*StackDetails, error) {
 		return nil, fmt.Errorf("failed to load container data: %w", containerResult.err)
 	}
 
+	model, modelErr := s.serviceCache.Model(name)
+	state := stackstate.Evaluate(model.Services, modelErr, containerResult.facts)
+	serviceStates := make(map[string]stackstate.ServiceState, len(state.Services))
+	for _, serviceState := range state.Services {
+		serviceStates[serviceState.Name] = serviceState
+	}
+
 	for i := range services {
+		serviceState := serviceStates[services[i].Name]
+		services[i].State = serviceState.State
+		services[i].OneShot = serviceState.OneShot
+		services[i].Optional = serviceState.Optional
 		if containerList, exists := containers[services[i].Name]; exists {
 			services[i].Containers = containerList
 			if services[i].Image == "" {
@@ -581,6 +590,7 @@ func (s *Service) GetStackDetails(name string) (*StackDetails, error) {
 		Name:        name,
 		Path:        stackPath,
 		ComposeFile: composeFile,
+		Status:      state.Status,
 		Services:    services,
 	}, nil
 }
@@ -773,7 +783,7 @@ func extractComposePortNumber(entry map[string]any, key string) (int, bool) {
 	return 0, false
 }
 
-func (s *Service) getContainerInfoViaAPI(stackName string) (map[string][]Container, error) {
+func (s *Service) getContainerInfoViaAPI(stackName string) (map[string][]Container, []stackstate.ContainerFacts, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -782,10 +792,11 @@ func (s *Service) getContainerInfoViaAPI(stackName string) (map[string][]Contain
 
 	apiContainers, err := s.listStackSummaries(ctx, stackPath, model.ProjectName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list containers via Docker API: %w", err)
+		return nil, nil, fmt.Errorf("failed to list containers via Docker API: %w", err)
 	}
 
 	containers := make(map[string][]Container)
+	facts := make([]stackstate.ContainerFacts, 0, len(apiContainers))
 
 	for _, apiContainer := range apiContainers {
 		serviceName := apiContainer.Labels["com.docker.compose.service"]
@@ -824,6 +835,14 @@ func (s *Service) getContainerInfoViaAPI(stackName string) (map[string][]Contain
 		inspectCtx, inspectCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		containerDetails, err := s.dockerClient.ContainerInspect(inspectCtx, apiContainer.ID)
 		inspectCancel()
+
+		var exitCode *int
+		if err == nil {
+			exitCode = &containerDetails.State.ExitCode
+		}
+		if fact, counted := containerFactsOf(apiContainer, exitCode); counted {
+			facts = append(facts, fact)
+		}
 
 		if err == nil {
 			container.Created = containerDetails.Created
@@ -912,7 +931,7 @@ func (s *Service) getContainerInfoViaAPI(stackName string) (map[string][]Contain
 		containers[serviceName] = append(containers[serviceName], container)
 	}
 
-	return containers, nil
+	return containers, facts, nil
 }
 
 func (s *Service) GetStackNetworks(name string) ([]Network, error) {
@@ -1730,113 +1749,6 @@ func (s *Service) isSensitiveVariable(key string) bool {
 	return false
 }
 
-func matchesAnyPattern(stackName string, patterns []string) bool {
-	if len(patterns) == 0 {
-		return true
-	}
-
-	for _, pattern := range patterns {
-		if matchesPattern(stackName, pattern) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchesPattern(text, pattern string) bool {
-	if pattern == "*" {
-		return true
-	}
-
-	text = strings.ToLower(text)
-	pattern = strings.ToLower(pattern)
-
-	return matchesComplexPattern(text, pattern)
-}
-
-func matchesComplexPattern(text, pattern string) bool {
-	if !strings.Contains(pattern, "*") {
-		return text == pattern
-	}
-
-	parts := strings.Split(pattern, "*")
-
-	if len(parts) == 1 {
-		return text == pattern
-	}
-
-	textPos := 0
-
-	for i, part := range parts {
-		if part == "" {
-			continue
-		}
-
-		if i == 0 {
-			if !strings.HasPrefix(text, part) {
-				return false
-			}
-			textPos = len(part)
-		} else if i == len(parts)-1 {
-			if !strings.HasSuffix(text, part) {
-				return false
-			}
-			if len(text) < textPos+len(part) {
-				return false
-			}
-		} else {
-			index := strings.Index(text[textPos:], part)
-			if index == -1 {
-				return false
-			}
-			textPos += index + len(part)
-		}
-	}
-
-	return true
-}
-
-func (s *Service) GetStacksSummary(patterns []string) (*StackStatistics, error) {
-	entries, err := os.ReadDir(s.stackLocation)
-	if err != nil {
-		return nil, err
-	}
-
-	summary := &StackStatistics{
-		TotalStacks:     0,
-		HealthyStacks:   0,
-		UnhealthyStacks: 0,
-	}
-
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-
-		stackName := entry.Name()
-		if !matchesAnyPattern(stackName, patterns) {
-			continue
-		}
-
-		stackPath := filepath.Join(s.stackLocation, stackName)
-
-		if _, err := docker.FindComposeFiles(stackPath); errors.Is(err, docker.ErrNoComposeFile) {
-			continue
-		}
-
-		summary.TotalStacks++
-
-		state := s.evaluateStack(stackName)
-		if state.Healthy {
-			summary.HealthyStacks++
-		} else {
-			summary.UnhealthyStacks++
-		}
-	}
-
-	return summary, nil
-}
-
 func (s *Service) evaluateStack(stackName string) stackstate.State {
 	model, modelErr := s.serviceCache.Model(stackName)
 
@@ -1849,27 +1761,49 @@ func (s *Service) evaluateStack(stackName string) stackstate.State {
 		s.logger.Debug("Failed to list containers for stack state",
 			zap.String("stack", stackName),
 			zap.Error(err))
-		return stackstate.Evaluate(model.DefaultServices, modelErr, nil)
+		return stackstate.Evaluate(model.Services, modelErr, nil)
 	}
 
 	facts := make([]stackstate.ContainerFacts, 0, len(summaries))
 	for _, summary := range summaries {
-		facts = append(facts, stackstate.ContainerFacts{
-			Service: summary.Labels[docker.LabelComposeService],
-			State:   string(summary.State),
-			Health:  stackstate.HealthFromStatus(summary.Status),
-		})
+		if fact, counted := containerFactsOf(summary, s.exitCodeOf(ctx, summary)); counted {
+			facts = append(facts, fact)
+		}
 	}
 
-	state := stackstate.Evaluate(model.DefaultServices, modelErr, facts)
+	state := stackstate.Evaluate(model.Services, modelErr, facts)
 	s.logger.Debug("Stack state evaluated",
 		zap.String("stack", stackName),
 		zap.String("status", state.Status),
-		zap.Bool("healthy", state.Healthy),
 		zap.Int("running_containers", state.RunningContainers),
 		zap.Strings("reasons", state.Reasons))
 
 	return state
+}
+
+func (s *Service) exitCodeOf(ctx context.Context, summary dockercontainer.Summary) *int {
+	if summary.State != "exited" && summary.State != "dead" {
+		return nil
+	}
+	details, err := s.dockerClient.ContainerInspect(ctx, summary.ID)
+	if err != nil {
+		s.logger.Debug("Failed to read the exit code of a stopped container", zap.String("container", summary.ID), zap.Error(err))
+		return nil
+	}
+	return &details.State.ExitCode
+}
+
+func containerFactsOf(summary dockercontainer.Summary, exitCode *int) (stackstate.ContainerFacts, bool) {
+	service := summary.Labels[docker.LabelComposeService]
+	if service == "" || summary.Labels[docker.LabelComposeOneOff] == "True" {
+		return stackstate.ContainerFacts{}, false
+	}
+	return stackstate.ContainerFacts{
+		Service:  service,
+		State:    string(summary.State),
+		Health:   stackstate.HealthFromStatus(summary.Status),
+		ExitCode: exitCode,
+	}, true
 }
 
 func (s *Service) listStackSummaries(ctx context.Context, stackPath, projectName string) ([]dockercontainer.Summary, error) {
@@ -1898,11 +1832,13 @@ func (s *Service) listStackSummaries(ctx context.Context, stackPath, projectName
 
 func healthDetailsFrom(state stackstate.State) *StackHealthDetails {
 	return &StackHealthDetails{
-		Percentage:     state.Percentage,
-		HealthyCount:   state.HealthyContainers,
-		UnhealthyCount: state.UnhealthyContainers,
-		StoppedCount:   state.StoppedContainers,
-		Reasons:        state.Reasons,
+		Percentage:       state.Percentage,
+		ReadyServices:    state.ReadyServices,
+		RequiredServices: state.RequiredServices,
+		HealthyCount:     state.HealthyContainers,
+		UnhealthyCount:   state.UnhealthyContainers,
+		StoppedCount:     state.StoppedContainers,
+		Reasons:          state.Reasons,
 	}
 }
 
@@ -1922,7 +1858,7 @@ func (s *Service) GetContainerImageDetails(stackName string) ([]ContainerImageDe
 		return nil, fmt.Errorf("%w: %s", ErrStackNotFound, stackName)
 	}
 
-	containers, err := s.getContainerInfoViaAPI(stackName)
+	containers, _, err := s.getContainerInfoViaAPI(stackName)
 	if err != nil {
 		s.logger.Error("Failed to get container info for image details", zap.String("stack", stackName), zap.Error(err))
 		return nil, fmt.Errorf("failed to get container info: %w", err)

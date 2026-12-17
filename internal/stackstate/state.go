@@ -2,27 +2,55 @@ package stackstate
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
 const (
-	StatusRunning   = "running"
-	StatusPartial   = "partial"
-	StatusStopped   = "stopped"
-	StatusDown      = "down"
-	StatusUnhealthy = "unhealthy"
+	StackHealthy   = "healthy"
+	StackStarting  = "starting"
+	StackUnhealthy = "unhealthy"
+	StackDown      = "down"
 )
 
+const (
+	ServiceRunning   = "running"
+	ServiceStarting  = "starting"
+	ServiceUnhealthy = "unhealthy"
+	ServicePartial   = "partial"
+	ServiceStopped   = "stopped"
+	ServiceMissing   = "missing"
+	ServiceCompleted = "completed"
+	ServiceFailed    = "failed"
+)
+
+type ServiceSpec struct {
+	Name     string
+	OneShot  bool
+	Optional bool
+}
+
 type ContainerFacts struct {
-	Service string
-	State   string
-	Health  string
+	Service  string
+	State    string
+	Health   string
+	ExitCode *int
+}
+
+type ServiceState struct {
+	Name     string
+	OneShot  bool
+	Optional bool
+	State    string
 }
 
 type State struct {
 	Status                 string
 	Healthy                bool
+	Services               []ServiceState
 	ServicesWithContainers int
+	RequiredServices       int
+	ReadyServices          int
 	TotalContainers        int
 	RunningContainers      int
 	StoppedContainers      int
@@ -45,14 +73,10 @@ func HealthFromStatus(status string) string {
 	}
 }
 
-func Evaluate(expectedServices []string, servicesUnavailable error, containers []ContainerFacts) State {
-	state := State{
-		Status:  StatusDown,
-		Reasons: []string{},
-	}
+func Evaluate(services []ServiceSpec, servicesUnavailable error, containers []ContainerFacts) State {
+	state := State{Status: StackDown, Services: []ServiceState{}, Reasons: []string{}}
 
 	containersByService := make(map[string][]ContainerFacts)
-	startingContainers := 0
 	for _, container := range containers {
 		if container.Service == "" {
 			continue
@@ -69,87 +93,167 @@ func Evaluate(expectedServices []string, servicesUnavailable error, containers [
 			state.HealthyContainers++
 		case "unhealthy":
 			state.UnhealthyContainers++
-		case "starting":
-			startingContainers++
 		}
 	}
 	state.ServicesWithContainers = len(containersByService)
 
-	upServices := 0
-	expectedWithoutContainers := 0
-	for _, service := range expectedServices {
-		containersOfService := containersByService[service]
-		if len(containersOfService) == 0 {
-			expectedWithoutContainers++
+	specs := append([]ServiceSpec{}, services...)
+	known := make(map[string]bool, len(specs))
+	for _, spec := range specs {
+		known[spec.Name] = true
+	}
+	for name := range containersByService {
+		if !known[name] {
+			specs = append(specs, ServiceSpec{Name: name, Optional: true})
+		}
+	}
+	sort.Slice(specs, func(i, j int) bool { return specs[i].Name < specs[j].Name })
+
+	bad, pending, failing := false, false, false
+	for _, spec := range specs {
+		containersOfService := containersByService[spec.Name]
+		serviceState := serviceStateOf(spec.OneShot, containersOfService)
+		state.Services = append(state.Services, ServiceState{Name: spec.Name, OneShot: spec.OneShot, Optional: spec.Optional, State: serviceState})
+		failed := serviceState == ServiceUnhealthy || serviceState == ServiceFailed
+		if spec.Optional && !failed {
 			continue
 		}
-		if serviceGreen(containersOfService) {
-			upServices++
+		failing = failing || failed
+		if reason := reasonFor(spec.Name, serviceState, containersOfService); reason != "" {
+			state.Reasons = append(state.Reasons, reason)
+		}
+		if spec.Optional {
+			bad = true
+			continue
+		}
+		state.RequiredServices++
+		switch serviceState {
+		case ServiceRunning, ServiceCompleted:
+			state.ReadyServices++
+		case ServiceStarting:
+			pending = true
+		default:
+			bad = true
 		}
 	}
 
-	allExpectedUp := len(expectedServices) > 0 && upServices == len(expectedServices)
-	state.Healthy = allExpectedUp && state.UnhealthyContainers == 0
-
-	if len(expectedServices) > 0 {
-		state.Percentage = int(float64(upServices) / float64(len(expectedServices)) * 100)
+	if state.RequiredServices > 0 {
+		state.Percentage = state.ReadyServices * 100 / state.RequiredServices
+	} else {
+		bad = true
+		if servicesUnavailable != nil {
+			state.Reasons = append([]string{"compose file refused or unreadable: " + servicesUnavailable.Error()}, state.Reasons...)
+		} else {
+			state.Reasons = append([]string{"compose service list unavailable"}, state.Reasons...)
+		}
 	}
 
 	switch {
 	case state.TotalContainers == 0:
-		state.Status = StatusDown
-	case state.UnhealthyContainers > 0:
-		state.Status = StatusUnhealthy
-	case allExpectedUp:
-		state.Status = StatusRunning
-	case state.RunningContainers > 0:
-		state.Status = StatusPartial
+		state.Status = StackDown
+	case bad && state.RunningContainers == 0 && !failing:
+		state.Status = StackDown
+	case bad:
+		state.Status = StackUnhealthy
+	case pending:
+		state.Status = StackStarting
 	default:
-		state.Status = StatusStopped
+		state.Status = StackHealthy
 	}
-
-	state.Reasons = buildReasons(state, len(expectedServices), expectedWithoutContainers, startingContainers, servicesUnavailable)
+	state.Healthy = state.Status == StackHealthy
 	return state
 }
 
-func serviceGreen(containers []ContainerFacts) bool {
-	running := 0
+func serviceStateOf(oneShot bool, containers []ContainerFacts) string {
+	if len(containers) == 0 {
+		return ServiceMissing
+	}
+	if oneShot {
+		return oneShotState(containers)
+	}
+
+	running, waiting, down := 0, 0, 0
+	unhealthy, healthStarting := false, false
 	for _, container := range containers {
-		if container.State != "running" {
-			continue
-		}
-		running++
-		if container.Health == "unhealthy" || container.Health == "starting" {
-			return false
+		switch container.State {
+		case "running":
+			running++
+			unhealthy = unhealthy || container.Health == "unhealthy"
+			healthStarting = healthStarting || container.Health == "starting"
+		case "created":
+			waiting++
+		default:
+			down++
 		}
 	}
-	return running > 0
+
+	switch {
+	case unhealthy:
+		return ServiceUnhealthy
+	case running == 0 && waiting == 0:
+		return ServiceStopped
+	case down > 0:
+		return ServicePartial
+	case waiting > 0 || healthStarting:
+		return ServiceStarting
+	default:
+		return ServiceRunning
+	}
 }
 
-func buildReasons(state State, expectedServices, expectedWithoutContainers, startingContainers int, servicesUnavailable error) []string {
-	reasons := []string{}
-	if expectedServices == 0 {
-		if servicesUnavailable != nil {
-			reasons = append(reasons, "compose file refused or unreadable: "+servicesUnavailable.Error())
-		} else {
-			reasons = append(reasons, "compose service list unavailable")
+func oneShotState(containers []ContainerFacts) string {
+	waiting, halted := false, false
+	for _, container := range containers {
+		switch container.State {
+		case "exited", "dead":
+			if container.ExitCode == nil || *container.ExitCode != 0 {
+				return ServiceFailed
+			}
+		case "restarting":
+			return ServiceFailed
+		case "running", "created":
+			waiting = true
+		default:
+			halted = true
 		}
 	}
-	if state.TotalContainers == 0 {
-		reasons = append(reasons, "no containers found")
-		return reasons
+
+	switch {
+	case halted:
+		return ServiceStopped
+	case waiting:
+		return ServiceStarting
+	default:
+		return ServiceCompleted
 	}
-	if expectedWithoutContainers > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d service(s) without containers", expectedWithoutContainers))
+}
+
+func reasonFor(service, state string, containers []ContainerFacts) string {
+	switch state {
+	case ServiceStarting:
+		return fmt.Sprintf("%s is starting", service)
+	case ServiceUnhealthy:
+		return fmt.Sprintf("%s is failing its health check", service)
+	case ServicePartial:
+		running := 0
+		for _, container := range containers {
+			if container.State == "running" {
+				running++
+			}
+		}
+		return fmt.Sprintf("%s has %d of %d containers running", service, running, len(containers))
+	case ServiceStopped:
+		return fmt.Sprintf("%s is stopped", service)
+	case ServiceMissing:
+		return fmt.Sprintf("%s has no containers", service)
+	case ServiceFailed:
+		for _, container := range containers {
+			if container.ExitCode != nil && *container.ExitCode != 0 {
+				return fmt.Sprintf("%s exited with code %d", service, *container.ExitCode)
+			}
+		}
+		return fmt.Sprintf("%s did not complete", service)
+	default:
+		return ""
 	}
-	if state.StoppedContainers > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d container(s) stopped", state.StoppedContainers))
-	}
-	if state.UnhealthyContainers > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d container(s) failing health check", state.UnhealthyContainers))
-	}
-	if startingContainers > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d container(s) still starting their health check", startingContainers))
-	}
-	return reasons
 }
