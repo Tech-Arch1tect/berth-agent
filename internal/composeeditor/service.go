@@ -157,7 +157,7 @@ func (s *Service) renderChanges(root *os.Root, stackPath string, changes Compose
 		return "", "", "", fmt.Errorf("failed to parse compose file: %w", err)
 	}
 
-	if err := s.applyChangesToYaml(&doc, changes); err != nil {
+	if err := applyChanges(&doc, changes); err != nil {
 		return "", "", "", fmt.Errorf("%w: %s", ErrInvalidCompose, err.Error())
 	}
 
@@ -211,7 +211,7 @@ func addBlankLinesBetweenSections(yaml string) string {
 	return strings.Join(result, "\n")
 }
 
-func (s *Service) applyChangesToYaml(doc *yaml.Node, changes ComposeChanges) error {
+func applyChanges(doc *yaml.Node, changes ComposeChanges) error {
 	root := doc
 	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {
 		root = doc.Content[0]
@@ -222,42 +222,26 @@ func (s *Service) applyChangesToYaml(doc *yaml.Node, changes ComposeChanges) err
 	}
 
 	if changes.ServiceChanges != nil {
-		if err := s.applyServiceChangesToYaml(root, changes.ServiceChanges); err != nil {
+		if err := applyServiceChanges(root, changes.ServiceChanges); err != nil {
 			return err
 		}
 	}
-	if changes.NetworkChanges != nil {
-		if err := s.applyNetworkChangesToYaml(root, changes.NetworkChanges); err != nil {
-			return err
-		}
-	}
-	if changes.VolumeChanges != nil {
-		if err := s.applyVolumeChangesToYaml(root, changes.VolumeChanges); err != nil {
-			return err
-		}
-	}
-	if changes.SecretChanges != nil {
-		if err := s.applySecretChangesToYaml(root, changes.SecretChanges); err != nil {
-			return err
-		}
-	}
-	if changes.ConfigChanges != nil {
-		if err := s.applyConfigChangesToYaml(root, changes.ConfigChanges); err != nil {
-			return err
-		}
-	}
+	applyNamedChanges(root, "networks", changes.NetworkChanges, applyNetworkConfig)
+	applyNamedChanges(root, "volumes", changes.VolumeChanges, applyVolumeConfig)
+	applyNamedChanges(root, "secrets", changes.SecretChanges, applySecretConfig)
+	applyNamedChanges(root, "configs", changes.ConfigChanges, applyConfigConfig)
 	if changes.RenameServices != nil {
-		if err := s.applyRenameServicesToYaml(root, changes.RenameServices); err != nil {
+		if err := applyRenameServices(root, changes.RenameServices); err != nil {
 			return err
 		}
 	}
 	if changes.DeleteServices != nil {
-		if err := s.applyDeleteServicesToYaml(root, changes.DeleteServices); err != nil {
+		if err := applyDeleteServices(root, changes.DeleteServices); err != nil {
 			return err
 		}
 	}
 	if changes.AddServices != nil {
-		if err := s.applyAddServicesToYaml(root, changes.AddServices); err != nil {
+		if err := applyAddServices(root, changes.AddServices); err != nil {
 			return err
 		}
 	}
@@ -265,136 +249,65 @@ func (s *Service) applyChangesToYaml(doc *yaml.Node, changes ComposeChanges) err
 	return nil
 }
 
-func (s *Service) applyServiceChangesToYaml(root *yaml.Node, serviceChanges map[string]ServiceChanges) error {
-	servicesNode := s.findYamlKey(root, "services")
+func applyServiceChanges(root *yaml.Node, serviceChanges map[string]ServiceChanges) error {
+	servicesNode := findKey(root, "services")
 	if servicesNode == nil {
 		return fmt.Errorf("no services section found")
 	}
 
-	for serviceName, svcChanges := range serviceChanges {
-		serviceNode := s.findYamlKey(servicesNode, serviceName)
-		if serviceNode == nil {
+	for _, serviceName := range sortedKeys(serviceChanges) {
+		serviceNode := ownValue(servicesNode, serviceName)
+		if serviceNode == nil || serviceNode.Kind != yaml.MappingNode {
 			return fmt.Errorf("service not found: %s", serviceName)
 		}
 
+		svcChanges := serviceChanges[serviceName]
 		if svcChanges.Image != nil {
-			s.setYamlValue(serviceNode, "image", *svcChanges.Image)
+			setString(serviceNode, "image", *svcChanges.Image)
 		}
 		if svcChanges.Restart != nil {
-			s.setYamlValue(serviceNode, "restart", *svcChanges.Restart)
+			setString(serviceNode, "restart", *svcChanges.Restart)
 		}
 		if svcChanges.Ports != nil {
-			s.setYamlNode(serviceNode, "ports", s.buildPortsNode(*svcChanges.Ports))
+			setPorts(serviceNode, *svcChanges.Ports)
 		}
 		if svcChanges.Environment != nil {
-			if err := s.applyEnvironmentChanges(serviceNode, svcChanges.Environment); err != nil {
-				return fmt.Errorf("failed to apply environment changes: %w", err)
-			}
+			applyKeyValueChanges(serviceNode, "environment", svcChanges.Environment)
 		}
 		if svcChanges.Volumes != nil {
-			s.setYamlNode(serviceNode, "volumes", s.buildVolumesNode(*svcChanges.Volumes))
+			setMounts(serviceNode, *svcChanges.Volumes)
 		}
 		if svcChanges.Command != nil {
-			s.setYamlNode(serviceNode, "command", s.buildCommandNode(svcChanges.Command.Values))
+			setKey(serviceNode, "command", buildCommandNode(svcChanges.Command.Values))
 		}
 		if svcChanges.Entrypoint != nil {
-			s.setYamlNode(serviceNode, "entrypoint", s.buildCommandNode(svcChanges.Entrypoint.Values))
+			setKey(serviceNode, "entrypoint", buildCommandNode(svcChanges.Entrypoint.Values))
 		}
 		if svcChanges.Labels != nil {
-			if err := s.applyLabelsChanges(serviceNode, svcChanges.Labels); err != nil {
-				return fmt.Errorf("failed to apply labels changes: %w", err)
-			}
+			applyKeyValueChanges(serviceNode, "labels", svcChanges.Labels)
 		}
 		if svcChanges.DependsOn != nil {
-			if len(*svcChanges.DependsOn) == 0 {
-				s.deleteYamlKey(serviceNode, "depends_on")
-			} else {
-				s.setYamlNode(serviceNode, "depends_on", s.buildDependsOnNode(*svcChanges.DependsOn))
-			}
+			applyDependsOn(serviceNode, *svcChanges.DependsOn)
 		}
 		if svcChanges.Healthcheck != nil {
-			if healthcheckIsEmpty(svcChanges.Healthcheck) {
-				s.deleteYamlKey(serviceNode, "healthcheck")
-			} else {
-				s.setYamlNode(serviceNode, "healthcheck", s.buildHealthcheckNode(svcChanges.Healthcheck))
-			}
+			applyHealthcheck(serviceNode, svcChanges.Healthcheck)
 		}
 		if svcChanges.Init != nil {
-			if *svcChanges.Init {
-				s.setYamlNode(serviceNode, "init", &yaml.Node{Kind: yaml.ScalarNode, Value: "true", Tag: "!!bool"})
-			} else {
-				s.deleteYamlKey(serviceNode, "init")
-			}
+			setBool(serviceNode, "init", *svcChanges.Init)
 		}
 		if svcChanges.Deploy != nil {
-			s.setYamlNode(serviceNode, "deploy", s.buildDeployNode(svcChanges.Deploy))
+			applyDeploy(serviceNode, svcChanges.Deploy)
 		}
 		if svcChanges.Build != nil {
-			s.setYamlNode(serviceNode, "build", s.buildBuildNode(svcChanges.Build))
+			applyBuild(serviceNode, svcChanges.Build)
 		}
 		if svcChanges.Networks != nil {
-			if len(*svcChanges.Networks) == 0 {
-				s.deleteYamlKey(serviceNode, "networks")
-			} else {
-				s.setYamlNode(serviceNode, "networks", s.buildServiceNetworksNode(*svcChanges.Networks))
-			}
+			applyServiceNetworks(serviceNode, *svcChanges.Networks)
 		}
 		if svcChanges.Secrets != nil {
-			if len(*svcChanges.Secrets) == 0 {
-				s.deleteYamlKey(serviceNode, "secrets")
-			} else {
-				secretsNode := createSequenceNode()
-				for _, name := range *svcChanges.Secrets {
-					secretsNode.Content = append(secretsNode.Content, createScalarNode(name))
-				}
-				s.setYamlNode(serviceNode, "secrets", secretsNode)
-			}
+			setServiceSecrets(serviceNode, *svcChanges.Secrets)
 		}
 	}
 
-	return nil
-}
-
-func (s *Service) applyEnvironmentChanges(serviceNode *yaml.Node, envChanges map[string]*string) error {
-	envNode := s.findYamlKey(serviceNode, "environment")
-	if envNode == nil {
-		envNode = createMappingNode()
-		s.setYamlNode(serviceNode, "environment", envNode)
-	}
-	if envNode.Kind == yaml.SequenceNode {
-		envNode.Content = convertSequenceContent(envNode.Content, "=")
-		envNode.Kind = yaml.MappingNode
-		envNode.Tag = ""
-		envNode.Style = 0
-	}
-	for key, val := range envChanges {
-		if val == nil {
-			s.deleteYamlKey(envNode, key)
-		} else {
-			s.setYamlValue(envNode, key, *val)
-		}
-	}
-	return nil
-}
-
-func (s *Service) applyLabelsChanges(serviceNode *yaml.Node, labelChanges map[string]*string) error {
-	labelsNode := s.findYamlKey(serviceNode, "labels")
-	if labelsNode == nil {
-		labelsNode = createMappingNode()
-		s.setYamlNode(serviceNode, "labels", labelsNode)
-	}
-	if labelsNode.Kind == yaml.SequenceNode {
-		labelsNode.Content = convertSequenceContent(labelsNode.Content, "=")
-		labelsNode.Kind = yaml.MappingNode
-		labelsNode.Tag = ""
-		labelsNode.Style = 0
-	}
-	for key, val := range labelChanges {
-		if val == nil {
-			s.deleteYamlKey(labelsNode, key)
-		} else {
-			s.setYamlValue(labelsNode, key, *val)
-		}
-	}
 	return nil
 }

@@ -1,45 +1,13 @@
 package composeeditor
 
 import (
-	"fmt"
+	"strconv"
 
 	"gopkg.in/yaml.v3"
 )
 
-func (s *Service) buildPortsNode(ports []PortMapping) *yaml.Node {
-	node := createSequenceNode()
-	for _, p := range ports {
-		var port string
-		if p.HostIP != "" {
-			port += p.HostIP + ":"
-		}
-		if p.Published != "" {
-			port += p.Published + ":"
-		}
-		port += p.Target
-		if p.Protocol != "" && p.Protocol != "tcp" {
-			port += "/" + p.Protocol
-		}
-		node.Content = append(node.Content, createScalarNode(port))
-	}
-	return node
-}
-
-func (s *Service) buildVolumesNode(volumes []VolumeMount) *yaml.Node {
-	node := createSequenceNode()
-	for _, v := range volumes {
-		vol := v.Source + ":" + v.Target
-		if v.ReadOnly {
-			vol += ":ro"
-		}
-		node.Content = append(node.Content, createScalarNode(vol))
-	}
-	return node
-}
-
-func (s *Service) buildCommandNode(values []string) *yaml.Node {
+func buildCommandNode(values []string) *yaml.Node {
 	if len(values) == 0 {
-
 		return createNullNode()
 	}
 	if len(values) == 1 {
@@ -52,28 +20,52 @@ func (s *Service) buildCommandNode(values []string) *yaml.Node {
 	return node
 }
 
-func (s *Service) buildDependsOnNode(deps map[string]DependsOnConfig) *yaml.Node {
-	node := createMappingNode()
-	for name, cfg := range deps {
-		valNode := createMappingNode()
-
-		condition := cfg.Condition
-		if condition == "" {
-			condition = "service_started"
-		}
-		appendScalarPair(valNode, "condition", condition)
-
-		if cfg.Restart {
-			appendBoolPair(valNode, "restart", true)
-		}
-
-		if cfg.Required {
-			appendBoolPair(valNode, "required", true)
-		}
-
-		appendNodePair(node, name, valNode)
+func valueOrZero[T any](value *T) T {
+	if value == nil {
+		var zero T
+		return zero
 	}
-	return node
+	return *value
+}
+
+func formatInt(value *int) string {
+	if value == nil {
+		return ""
+	}
+	return strconv.Itoa(*value)
+}
+
+func setOptionalInt(node *yaml.Node, key string, value *int) {
+	if value == nil {
+		deleteKey(node, key)
+		return
+	}
+	setScalar(node, key, formatInt(value), "!!int")
+}
+
+func applyDependsOn(serviceNode *yaml.Node, deps map[string]DependsOnConfig) {
+	if len(deps) == 0 {
+		dropKey(serviceNode, "depends_on", yaml.MappingNode)
+		return
+	}
+	editMapping(serviceNode, "depends_on", func(node *yaml.Node) {
+		keepKeys(node, deps)
+		for _, name := range sortedKeys(deps) {
+			editEntry(node, name, func(entry *yaml.Node) {
+				condition := deps[name].Condition
+				if condition == "" && findKey(entry, "condition") == nil {
+					condition = "service_started"
+				}
+				if condition != "" {
+					setString(entry, "condition", condition)
+				}
+				setBool(entry, "restart", deps[name].Restart)
+				if deps[name].Required {
+					setBool(entry, "required", true)
+				}
+			})
+		}
+	})
 }
 
 func healthcheckIsEmpty(hc *HealthcheckConfig) bool {
@@ -81,277 +73,108 @@ func healthcheckIsEmpty(hc *HealthcheckConfig) bool {
 		hc.StartPeriod == "" && hc.StartInterval == "" && !hc.Disable
 }
 
-func (s *Service) buildHealthcheckNode(hc *HealthcheckConfig) *yaml.Node {
-	node := createMappingNode()
-
-	if hc.Disable {
-		appendBoolPair(node, "disable", true)
-		return node
+func applyHealthcheck(serviceNode *yaml.Node, hc *HealthcheckConfig) {
+	if healthcheckIsEmpty(hc) {
+		dropKey(serviceNode, "healthcheck", yaml.MappingNode)
+		return
 	}
-
-	if len(hc.Test) > 0 {
-		testNode := createSequenceNode()
-		for _, t := range hc.Test {
-			testNode.Content = append(testNode.Content, createScalarNode(t))
+	editMapping(serviceNode, "healthcheck", func(node *yaml.Node) {
+		if len(hc.Test) != 2 || hc.Test[0] != "CMD-SHELL" || !scalarMatches(findKey(node, "test"), hc.Test[1]) {
+			setStrings(node, "test", hc.Test)
 		}
-		appendNodePair(node, "test", testNode)
-	}
-
-	if hc.Interval != "" {
-		appendScalarPair(node, "interval", hc.Interval)
-	}
-
-	if hc.Timeout != "" {
-		appendScalarPair(node, "timeout", hc.Timeout)
-	}
-
-	if hc.Retries != nil {
-		appendUint64Pair(node, "retries", *hc.Retries)
-	}
-
-	if hc.StartPeriod != "" {
-		appendScalarPair(node, "start_period", hc.StartPeriod)
-	}
-
-	if hc.StartInterval != "" {
-		appendScalarPair(node, "start_interval", hc.StartInterval)
-	}
-
-	return node
-}
-
-func (s *Service) buildDeployNode(deploy *DeployConfig) *yaml.Node {
-	node := createMappingNode()
-
-	if deploy.Mode != nil {
-		appendScalarPair(node, "mode", *deploy.Mode)
-	}
-
-	if deploy.Replicas != nil {
-		appendIntPair(node, "replicas", *deploy.Replicas)
-	}
-
-	if deploy.Resources != nil {
-		resourcesNode := s.buildResourcesNode(deploy.Resources)
-		appendNodePair(node, "resources", resourcesNode)
-	}
-
-	if deploy.RestartPolicy != nil {
-		restartPolicyNode := s.buildRestartPolicyNode(deploy.RestartPolicy)
-		appendNodePair(node, "restart_policy", restartPolicyNode)
-	}
-
-	if deploy.Placement != nil {
-		placementNode := s.buildPlacementNode(deploy.Placement)
-		appendNodePair(node, "placement", placementNode)
-	}
-
-	if deploy.UpdateConfig != nil {
-		updateConfigNode := s.buildUpdateRollbackConfigNode(deploy.UpdateConfig)
-		appendNodePair(node, "update_config", updateConfigNode)
-	}
-
-	if deploy.RollbackConfig != nil {
-		rollbackConfigNode := s.buildUpdateRollbackConfigNode(deploy.RollbackConfig)
-		appendNodePair(node, "rollback_config", rollbackConfigNode)
-	}
-
-	return node
-}
-
-func (s *Service) buildResourcesNode(resources *ResourcesConfig) *yaml.Node {
-	node := createMappingNode()
-
-	if resources.Limits != nil {
-		limitsNode := s.buildResourceLimitsNode(resources.Limits)
-		appendNodePair(node, "limits", limitsNode)
-	}
-
-	if resources.Reservations != nil {
-		reservationsNode := s.buildResourceLimitsNode(resources.Reservations)
-		appendNodePair(node, "reservations", reservationsNode)
-	}
-
-	return node
-}
-
-func (s *Service) buildResourceLimitsNode(limits *ResourceLimits) *yaml.Node {
-	node := createMappingNode()
-
-	if limits.CPUs != "" {
-		appendScalarPair(node, "cpus", limits.CPUs)
-	}
-
-	if limits.Memory != "" {
-		appendScalarPair(node, "memory", limits.Memory)
-	}
-
-	return node
-}
-
-func (s *Service) buildRestartPolicyNode(policy *RestartPolicyConfig) *yaml.Node {
-	node := createMappingNode()
-
-	if policy.Condition != "" {
-		appendScalarPair(node, "condition", policy.Condition)
-	}
-
-	if policy.Delay != "" {
-		appendScalarPair(node, "delay", policy.Delay)
-	}
-
-	if policy.MaxAttempts != nil {
-		appendIntPair(node, "max_attempts", *policy.MaxAttempts)
-	}
-
-	if policy.Window != "" {
-		appendScalarPair(node, "window", policy.Window)
-	}
-
-	return node
-}
-
-func (s *Service) buildPlacementNode(placement *PlacementConfig) *yaml.Node {
-	node := createMappingNode()
-
-	if len(placement.Constraints) > 0 {
-		constraintsNode := createSequenceNode()
-		for _, c := range placement.Constraints {
-			constraintsNode.Content = append(constraintsNode.Content, createScalarNode(c))
-		}
-		appendNodePair(node, "constraints", constraintsNode)
-	}
-
-	if len(placement.Preferences) > 0 {
-		prefsNode := createSequenceNode()
-		for _, pref := range placement.Preferences {
-			prefNode := createMappingNode()
-			appendScalarPair(prefNode, "spread", pref.Spread)
-			prefsNode.Content = append(prefsNode.Content, prefNode)
-		}
-		appendNodePair(node, "preferences", prefsNode)
-	}
-
-	return node
-}
-
-func (s *Service) buildUpdateRollbackConfigNode(config *UpdateRollbackConfig) *yaml.Node {
-	node := createMappingNode()
-
-	if config.Parallelism != nil {
-		appendIntPair(node, "parallelism", *config.Parallelism)
-	}
-
-	if config.Delay != "" {
-		appendScalarPair(node, "delay", config.Delay)
-	}
-
-	if config.FailureAction != "" {
-		appendScalarPair(node, "failure_action", config.FailureAction)
-	}
-
-	if config.Monitor != "" {
-		appendScalarPair(node, "monitor", config.Monitor)
-	}
-
-	if config.MaxFailureRatio != 0 {
-		appendScalarPair(node, "max_failure_ratio", fmt.Sprintf("%g", config.MaxFailureRatio))
-	}
-
-	if config.Order != "" {
-		appendScalarPair(node, "order", config.Order)
-	}
-
-	return node
-}
-
-func (s *Service) buildBuildNode(build *BuildConfig) *yaml.Node {
-	node := createMappingNode()
-
-	if build.Context != "" {
-		appendScalarPair(node, "context", build.Context)
-	}
-
-	if build.Dockerfile != "" {
-		appendScalarPair(node, "dockerfile", build.Dockerfile)
-	}
-
-	if build.Target != "" {
-		appendScalarPair(node, "target", build.Target)
-	}
-
-	if len(build.Args) > 0 {
-		argsNode := createMappingNode()
-		for k, v := range build.Args {
-			appendScalarPair(argsNode, k, v)
-		}
-		appendNodePair(node, "args", argsNode)
-	}
-
-	if len(build.CacheFrom) > 0 {
-		cacheFromNode := createSequenceNode()
-		for _, c := range build.CacheFrom {
-			cacheFromNode.Content = append(cacheFromNode.Content, createScalarNode(c))
-		}
-		appendNodePair(node, "cache_from", cacheFromNode)
-	}
-
-	if len(build.CacheTo) > 0 {
-		cacheToNode := createSequenceNode()
-		for _, c := range build.CacheTo {
-			cacheToNode.Content = append(cacheToNode.Content, createScalarNode(c))
-		}
-		appendNodePair(node, "cache_to", cacheToNode)
-	}
-
-	if len(build.Platforms) > 0 {
-		platformsNode := createSequenceNode()
-		for _, p := range build.Platforms {
-			platformsNode.Content = append(platformsNode.Content, createScalarNode(p))
-		}
-		appendNodePair(node, "platforms", platformsNode)
-	}
-
-	return node
-}
-
-func (s *Service) buildServiceNetworksNode(networks map[string]*ServiceNetworkConfig) *yaml.Node {
-	node := createMappingNode()
-
-	for name, cfg := range networks {
-		if cfg == nil {
-			appendNodePair(node, name, createNullNode())
-			continue
-		}
-
-		valNode := createMappingNode()
-
-		if len(cfg.Aliases) > 0 {
-			aliasesNode := createSequenceNode()
-			for _, a := range cfg.Aliases {
-				aliasesNode.Content = append(aliasesNode.Content, createScalarNode(a))
-			}
-			appendNodePair(valNode, "aliases", aliasesNode)
-		}
-
-		if cfg.Ipv4Address != "" {
-			appendScalarPair(valNode, "ipv4_address", cfg.Ipv4Address)
-		}
-
-		if cfg.Ipv6Address != "" {
-			appendScalarPair(valNode, "ipv6_address", cfg.Ipv6Address)
-		}
-
-		if cfg.Priority != 0 {
-			appendIntPair(valNode, "priority", cfg.Priority)
-		}
-
-		if len(valNode.Content) == 0 {
-			appendNodePair(node, name, createNullNode())
+		setString(node, "interval", hc.Interval)
+		setString(node, "timeout", hc.Timeout)
+		if hc.Retries == nil {
+			deleteKey(node, "retries")
 		} else {
-			appendNodePair(node, name, valNode)
+			setScalar(node, "retries", strconv.FormatUint(*hc.Retries, 10), "!!int")
 		}
-	}
+		setString(node, "start_period", hc.StartPeriod)
+		setString(node, "start_interval", hc.StartInterval)
+		setBool(node, "disable", hc.Disable)
+	})
+}
 
-	return node
+func applyDeploy(serviceNode *yaml.Node, deploy *DeployConfig) {
+	editMapping(serviceNode, "deploy", func(node *yaml.Node) {
+		setString(node, "mode", valueOrZero(deploy.Mode))
+		setOptionalInt(node, "replicas", deploy.Replicas)
+		editMapping(node, "resources", func(node *yaml.Node) {
+			resources := valueOrZero(deploy.Resources)
+			applyResourceLimits(node, "limits", resources.Limits)
+			applyResourceLimits(node, "reservations", resources.Reservations)
+		})
+		editMapping(node, "restart_policy", func(node *yaml.Node) {
+			policy := valueOrZero(deploy.RestartPolicy)
+			setString(node, "condition", policy.Condition)
+			setString(node, "delay", policy.Delay)
+			setOptionalInt(node, "max_attempts", policy.MaxAttempts)
+			setString(node, "window", policy.Window)
+		})
+		editMapping(node, "placement", func(node *yaml.Node) {
+			placement := valueOrZero(deploy.Placement)
+			setStrings(node, "constraints", placement.Constraints)
+			setPlacementPreferences(node, placement.Preferences)
+		})
+		applyUpdateRollback(node, "update_config", deploy.UpdateConfig)
+		applyUpdateRollback(node, "rollback_config", deploy.RollbackConfig)
+	})
+}
+
+func applyResourceLimits(resourcesNode *yaml.Node, key string, limits *ResourceLimits) {
+	editMapping(resourcesNode, key, func(node *yaml.Node) {
+		wanted := valueOrZero(limits)
+		setString(node, "cpus", wanted.CPUs)
+		setString(node, "memory", wanted.Memory)
+	})
+}
+
+func applyUpdateRollback(deployNode *yaml.Node, key string, config *UpdateRollbackConfig) {
+	editMapping(deployNode, key, func(node *yaml.Node) {
+		wanted := valueOrZero(config)
+		setOptionalInt(node, "parallelism", wanted.Parallelism)
+		setString(node, "delay", wanted.Delay)
+		setString(node, "failure_action", wanted.FailureAction)
+		setString(node, "monitor", wanted.Monitor)
+		setNumber(node, "max_failure_ratio", strconv.FormatFloat(wanted.MaxFailureRatio, 'g', -1, 64), "!!float")
+		setString(node, "order", wanted.Order)
+	})
+}
+
+func applyBuild(serviceNode *yaml.Node, build *BuildConfig) {
+	if path := effectiveValue(serviceNode, "build"); path != nil && path.Kind == yaml.ScalarNode && path.Value != "" {
+		node := createMappingNode()
+		setString(node, "context", path.Value)
+		setKey(serviceNode, "build", node)
+	}
+	editMapping(serviceNode, "build", func(node *yaml.Node) {
+		if build.Context != "" {
+			setString(node, "context", build.Context)
+		}
+		setString(node, "dockerfile", build.Dockerfile)
+		setString(node, "target", build.Target)
+		setStringMap(node, "args", build.Args)
+		setStrings(node, "cache_from", build.CacheFrom)
+		setStrings(node, "cache_to", build.CacheTo)
+		setStrings(node, "platforms", build.Platforms)
+	})
+}
+
+func applyServiceNetworks(serviceNode *yaml.Node, networks map[string]*ServiceNetworkConfig) {
+	if len(networks) == 0 {
+		dropKey(serviceNode, "networks", yaml.MappingNode)
+		return
+	}
+	editMapping(serviceNode, "networks", func(node *yaml.Node) {
+		keepKeys(node, networks)
+		for _, name := range sortedKeys(networks) {
+			editEntry(node, name, func(entry *yaml.Node) {
+				cfg := valueOrZero(networks[name])
+				setStrings(entry, "aliases", cfg.Aliases)
+				setString(entry, "ipv4_address", cfg.Ipv4Address)
+				setString(entry, "ipv6_address", cfg.Ipv6Address)
+				setNumber(entry, "priority", strconv.Itoa(cfg.Priority), "!!int")
+			})
+		}
+	})
 }

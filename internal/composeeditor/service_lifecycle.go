@@ -6,8 +6,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func (s *Service) applyRenameServicesToYaml(root *yaml.Node, renames map[string]string) error {
-	servicesNode := s.findYamlKey(root, "services")
+func applyRenameServices(root *yaml.Node, renames map[string]string) error {
+	servicesNode := findKey(root, "services")
 	if servicesNode == nil {
 		return fmt.Errorf("no services section found")
 	}
@@ -36,7 +36,7 @@ func (s *Service) applyRenameServicesToYaml(root *yaml.Node, renames map[string]
 				continue
 			}
 
-			dependsOnNode := s.findYamlKey(serviceNode, "depends_on")
+			dependsOnNode := findKey(serviceNode, "depends_on")
 			if dependsOnNode == nil {
 				continue
 			}
@@ -61,66 +61,42 @@ func (s *Service) applyRenameServicesToYaml(root *yaml.Node, renames map[string]
 	return nil
 }
 
-func (s *Service) applyDeleteServicesToYaml(root *yaml.Node, deletes []string) error {
-	servicesNode := s.findYamlKey(root, "services")
+func applyDeleteServices(root *yaml.Node, deletes []string) error {
+	servicesNode := findKey(root, "services")
 	if servicesNode == nil {
 		return fmt.Errorf("no services section found")
 	}
 
 	for _, serviceName := range deletes {
-		s.deleteYamlKey(servicesNode, serviceName)
+		deleteKey(servicesNode, serviceName)
 	}
 
 	return nil
 }
 
-func (s *Service) applyAddServicesToYaml(root *yaml.Node, services map[string]NewServiceConfig) error {
-	servicesNode := s.findYamlKey(root, "services")
-	if servicesNode == nil {
+func applyAddServices(root *yaml.Node, services map[string]NewServiceConfig) error {
+	servicesNode := findKey(root, "services")
+	if servicesNode == nil || servicesNode.Kind != yaml.MappingNode {
 		servicesNode = createMappingNode()
-		s.setYamlNode(root, "services", servicesNode)
+		setKey(root, "services", servicesNode)
 	}
 
-	for name, cfg := range services {
-		if s.findYamlKey(servicesNode, name) != nil {
+	for _, name := range sortedKeys(services) {
+		if findKey(servicesNode, name) != nil {
 			return fmt.Errorf("service already exists: %s", name)
 		}
-
-		serviceNode := s.buildNewServiceNode(cfg)
-		s.setYamlNode(servicesNode, name, serviceNode)
+		setKey(servicesNode, name, buildNewServiceNode(services[name]))
 	}
 
 	return nil
 }
 
-func (s *Service) buildNewServiceNode(cfg NewServiceConfig) *yaml.Node {
+func buildNewServiceNode(cfg NewServiceConfig) *yaml.Node {
 	node := createMappingNode()
-
-	if cfg.Image != "" {
-		appendScalarPair(node, "image", cfg.Image)
-	}
-
-	if len(cfg.Ports) > 0 {
-		portsNode := s.buildPortsNode(cfg.Ports)
-		appendNodePair(node, "ports", portsNode)
-	}
-
-	if len(cfg.Environment) > 0 {
-		envNode := createMappingNode()
-		for k, v := range cfg.Environment {
-			appendScalarPair(envNode, k, v)
-		}
-		appendNodePair(node, "environment", envNode)
-	}
-
-	if len(cfg.Volumes) > 0 {
-		volumesNode := s.buildVolumesNode(cfg.Volumes)
-		appendNodePair(node, "volumes", volumesNode)
-	}
-
-	if cfg.Restart != "" {
-		appendScalarPair(node, "restart", cfg.Restart)
-	}
-
+	setString(node, "image", cfg.Image)
+	setPorts(node, cfg.Ports)
+	setStringMap(node, "environment", cfg.Environment)
+	setMounts(node, cfg.Volumes)
+	setString(node, "restart", cfg.Restart)
 	return node
 }
