@@ -230,6 +230,27 @@ func TestAnEditLeavesUntouchedLinesAsWritten(t *testing.T) {
 	}
 }
 
+func TestChangesToAServiceAddedInTheSameRequestAreApplied(t *testing.T) {
+	for name, test := range map[string]struct{ original, changes string }{
+		"new service": {
+			"services:\n  app:\n    image: busybox\n",
+			`{"add_services":{"new":{"image":"redis:7","environment":{"A":"1","B":"2"}}},"service_changes":{"new":{"image":"redis:8","init":true,"environment":{"A":null}},"app":{"depends_on":{"new":{"condition":"service_started"}}}}}`,
+		},
+		"replaces a deleted service": {
+			"services:\n  app:\n    image: busybox\n  new:\n    image: old\n    privileged: true\n",
+			`{"delete_services":["new"],"add_services":{"new":{"image":"redis:7","environment":{"A":"1","B":"2"}}},"service_changes":{"new":{"image":"redis:8","init":true,"environment":{"A":null}},"app":{"depends_on":{"new":{"condition":"service_started"}}}}}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			want := "services:\n  app:\n    image: busybox\n    depends_on:\n      new:\n        condition: service_started\n  new:\n    image: redis:8\n    environment:\n      B: '2'\n    init: true\n"
+			got := editCompose(t, test.original, test.changes)
+			if !reflect.DeepEqual(decodeCompose(t, got), decodeCompose(t, want)) {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
 func TestAServiceIsAddedToAnEmptyServicesSection(t *testing.T) {
 	for _, original := range []string{"services:\n", "services: {}\n", "name: demo\n"} {
 		got := editCompose(t, original, `{"add_services":{"new":{"image":"nginx"}}}`)

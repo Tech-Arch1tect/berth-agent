@@ -221,8 +221,17 @@ func applyChanges(doc *yaml.Node, changes ComposeChanges) error {
 		return fmt.Errorf("invalid compose document structure")
 	}
 
-	if changes.ServiceChanges != nil {
-		if err := applyServiceChanges(root, changes.ServiceChanges); err != nil {
+	existing, added := make(map[string]ServiceChanges), make(map[string]ServiceChanges)
+	for name, change := range changes.ServiceChanges {
+		if _, isNew := changes.AddServices[name]; isNew {
+			added[name] = change
+		} else {
+			existing[name] = change
+		}
+	}
+
+	if len(existing) > 0 {
+		if err := applyServiceChanges(root, existing); err != nil {
 			return err
 		}
 	}
@@ -242,6 +251,11 @@ func applyChanges(doc *yaml.Node, changes ComposeChanges) error {
 	}
 	if changes.AddServices != nil {
 		if err := applyAddServices(root, changes.AddServices); err != nil {
+			return err
+		}
+	}
+	if len(added) > 0 {
+		if err := applyServiceChanges(root, added); err != nil {
 			return err
 		}
 	}
