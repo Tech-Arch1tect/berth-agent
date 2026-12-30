@@ -13,6 +13,8 @@ func TestExtractionGoesByContentNotByName(t *testing.T) {
 		{"plain tar with a tar name", "tar", "none", "a.tar"},
 		{"compressed tar with a tar.gz name", "tar.gz", "", "a.tar.gz"},
 		{"plain tar with a tar.gz name", "tar", "none", "a.tar.gz"},
+		{"compressed tar with a tgz name", "tar.gz", "", "a.tgz"},
+		{"compressed tar with an upper case name", "tar.gz", "", "A.TGZ"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			web := selectionFixture(t)

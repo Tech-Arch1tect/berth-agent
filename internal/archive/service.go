@@ -127,18 +127,14 @@ func (s *Service) ExtractArchive(ctx context.Context, basePath string, opts Extr
 }
 
 func (s *Service) detectFormat(archivePath string) string {
-	ext := strings.ToLower(filepath.Ext(archivePath))
-
-	if ext == ".zip" {
+	name := strings.ToLower(archivePath)
+	switch {
+	case strings.HasSuffix(name, ".zip"):
 		return "zip"
-	}
-
-	if ext == ".tar" || strings.HasSuffix(strings.ToLower(archivePath), ".tar.gz") {
-		if strings.HasSuffix(strings.ToLower(archivePath), ".tar.gz") {
-			return "tar.gz"
-		}
+	case strings.HasSuffix(name, ".tar"):
 		return "tar"
+	case strings.HasSuffix(name, ".tar.gz"), strings.HasSuffix(name, ".tgz"):
+		return "tar.gz"
 	}
-
-	return ext
+	return filepath.Ext(name)
 }
