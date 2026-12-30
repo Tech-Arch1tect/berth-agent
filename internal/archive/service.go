@@ -38,6 +38,11 @@ func (s *Service) CreateArchive(ctx context.Context, basePath string, opts Creat
 		return fmt.Errorf("output path is required")
 	}
 
+	exclusions, err := parseExclusions(opts.ExcludePatterns)
+	if err != nil {
+		return err
+	}
+
 	root, err := os.OpenRoot(basePath)
 	if err != nil {
 		return fmt.Errorf("cannot open stack directory: %w", err)
@@ -54,7 +59,9 @@ func (s *Service) CreateArchive(ctx context.Context, basePath string, opts Creat
 		if err != nil {
 			return err
 		}
-		if _, err := root.Stat(relative); isEscape(err) {
+		if _, err := root.Stat(relative); os.IsNotExist(err) {
+			return fmt.Errorf("path to include not found: %s", include)
+		} else if err != nil {
 			return rootError(include, err)
 		}
 		includes = append(includes, relative)
@@ -62,6 +69,7 @@ func (s *Service) CreateArchive(ctx context.Context, basePath string, opts Creat
 
 	opts.OutputPath = outputPath
 	opts.IncludePaths = includes
+	opts.exclusions = exclusions
 	writer.WriteStdout(fmt.Sprintf("Creating %s archive: %s", opts.Format, filepath.Base(outputPath)))
 
 	return handler.Create(ctx, root, opts, writer)

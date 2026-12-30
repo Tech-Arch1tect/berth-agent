@@ -11,6 +11,7 @@ type CreateOptions struct {
 	IncludePaths    []string
 	ExcludePatterns []string
 	Compression     string
+	exclusions      []exclusion
 }
 
 type ExtractOptions struct {

@@ -1276,7 +1276,11 @@ func (s *Service) chmodRecursive(root *os.Root, rel string, mode os.FileMode) er
 			return nil
 		}
 
-		if chmodErr := root.Chmod(walkPath, mode); chmodErr != nil {
+		entryMode := mode
+		if entry.IsDir() {
+			entryMode |= (mode & 0o444) >> 2
+		}
+		if chmodErr := root.Chmod(walkPath, entryMode); chmodErr != nil {
 			return fmt.Errorf("cannot change permissions for %s: %w", walkPath, chmodErr)
 		}
 

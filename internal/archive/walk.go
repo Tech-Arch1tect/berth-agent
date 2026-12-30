@@ -25,6 +25,12 @@ func walkIncluded(ctx context.Context, root *os.Root, opts CreateOptions, writer
 			if path == opts.OutputPath {
 				return nil
 			}
+			if isExcluded(opts.exclusions, path) {
+				if entry.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 
 			info, err := entry.Info()
 			if err != nil {
@@ -34,12 +40,6 @@ func walkIncluded(ctx context.Context, root *os.Root, opts CreateOptions, writer
 			if !info.IsDir() && !info.Mode().IsRegular() {
 				writer.WriteStdout(fmt.Sprintf("Skipping %s: not a regular file", path))
 				return nil
-			}
-
-			for _, pattern := range opts.ExcludePatterns {
-				if matched, _ := filepath.Match(pattern, path); matched {
-					return nil
-				}
 			}
 
 			return visit(path, info)

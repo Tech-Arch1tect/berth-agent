@@ -25,7 +25,7 @@ func rootError(relative string, err error) error {
 }
 
 func createOutput(root *os.Root, relative string) (*os.File, error) {
-	file, err := root.OpenFile(relative, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0666)
+	file, err := root.OpenFile(relative, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		return nil, fmt.Errorf("%s already exists", relative)
 	}
