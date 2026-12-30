@@ -1,6 +1,7 @@
 package files
 
 import (
+	"fmt"
 	"github.com/tech-arch1tect/berth-agent/internal/audit"
 	"mime"
 	"net/http"
@@ -241,6 +242,33 @@ func (h *Handler) Copy(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]string{"status": "success"})
 }
 
+func uploadRequestFromForm(c echo.Context, path string) (UploadRequest, error) {
+	upload := UploadRequest{Path: path}
+	if mode := c.FormValue("mode"); mode != "" {
+		upload.Mode = &mode
+	}
+	for field, target := range map[string]**uint32{"owner_id": &upload.OwnerID, "group_id": &upload.GroupID} {
+		value := c.FormValue(field)
+		if value == "" {
+			continue
+		}
+		parsed, err := strconv.ParseUint(value, 10, 32)
+		if err != nil {
+			return upload, fmt.Errorf("invalid %s %q", field, value)
+		}
+		id := uint32(parsed)
+		*target = &id
+	}
+	if value := c.FormValue("create_only"); value != "" {
+		createOnly, err := strconv.ParseBool(value)
+		if err != nil {
+			return upload, fmt.Errorf("invalid create_only %q", value)
+		}
+		upload.CreateOnly = createOnly
+	}
+	return upload, nil
+}
+
 func (h *Handler) UploadFile(c echo.Context) error {
 	stackName := c.Param("stackName")
 	path := c.FormValue("path")
@@ -260,26 +288,12 @@ func (h *Handler) UploadFile(c echo.Context) error {
 		})
 	}
 
-	var mode *string
-	var ownerID *uint32
-	var groupID *uint32
-
-	if modeStr := c.FormValue("mode"); modeStr != "" {
-		mode = &modeStr
-	}
-
-	if ownerStr := c.FormValue("owner_id"); ownerStr != "" {
-		if parsed, err := strconv.ParseUint(ownerStr, 10, 32); err == nil {
-			uid := uint32(parsed)
-			ownerID = &uid
-		}
-	}
-
-	if groupStr := c.FormValue("group_id"); groupStr != "" {
-		if parsed, err := strconv.ParseUint(groupStr, 10, 32); err == nil {
-			gid := uint32(parsed)
-			groupID = &gid
-		}
+	upload, err := uploadRequestFromForm(c, path)
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, ErrorResponse{
+			Error: err.Error(),
+			Code:  "INVALID_UPLOAD_FIELD",
+		})
 	}
 
 	src, err := file.Open()
@@ -291,7 +305,7 @@ func (h *Handler) UploadFile(c echo.Context) error {
 	}
 	defer src.Close()
 
-	if err := h.service.WriteUploadedFile(stackName, path, src, file.Size, mode, ownerID, groupID); err != nil {
+	if err := h.service.WriteUploadedFile(stackName, upload, src, file.Size); err != nil {
 		h.auditService.LogFileEvent(audit.EventFileUpload, c.RealIP(), stackName, path, false, err.Error(), map[string]any{
 			"filename": file.Filename,
 			"size":     file.Size,

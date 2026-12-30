@@ -41,6 +41,14 @@ type WriteFileRequest struct {
 	CreateOnly bool `json:"create_only,omitempty"`
 }
 
+type UploadRequest struct {
+	Path       string
+	Mode       *string
+	OwnerID    *uint32
+	GroupID    *uint32
+	CreateOnly bool
+}
+
 type CreateDirectoryRequest struct {
 	Path       string  `json:"path" validate:"required"`
 	Mode       *string `json:"mode,omitempty"`

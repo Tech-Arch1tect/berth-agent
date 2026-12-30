@@ -1119,24 +1119,26 @@ func (s *Service) copyDirectory(root *os.Root, src, dst string) error {
 	return nil
 }
 
-func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size int64, mode *string, ownerID *uint32, groupID *uint32) (err error) {
+func (s *Service) WriteUploadedFile(stackName string, req UploadRequest, src io.Reader, size int64) (err error) {
 	defer func() { err = mapRootEscape(err) }()
-	root, rel, fullPath, err := s.openTarget(stackName, path)
+	root, rel, fullPath, err := s.openTarget(stackName, req.Path)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
 
-	rel, err = resolveFileLink(root, rel)
-	if err != nil {
-		return err
+	if !req.CreateOnly {
+		rel, err = resolveFileLink(root, rel)
+		if err != nil {
+			return err
+		}
 	}
 
 	if s.maxUpload > 0 && size > s.maxUpload {
 		s.logger.Error("uploaded file too large",
 			zap.String("operation", "upload_file"),
 			zap.String("stack", stackName),
-			zap.String("path", path),
+			zap.String("path", req.Path),
 			zap.Int64("size", size),
 			zap.Int64("max_size", s.maxUpload),
 		)
@@ -1148,22 +1150,22 @@ func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size 
 		s.logger.Error("cannot create directory for upload",
 			zap.String("operation", "upload_file"),
 			zap.String("stack", stackName),
-			zap.String("path", path),
+			zap.String("path", req.Path),
 			zap.String("directory", dir),
 			zap.Error(err),
 		)
 		return fmt.Errorf("cannot create directory: %w", err)
 	}
 
-	attributes, err := attributesForWrite(root, rel, mode, ownerID, groupID)
+	attributes, err := attributesForWrite(root, rel, req.Mode, req.OwnerID, req.GroupID)
 	if err == nil {
-		err = writeContents(root, rel, src, attributes, false)
+		err = writeContents(root, rel, src, attributes, req.CreateOnly)
 	}
 	if err != nil {
 		s.logger.Error("cannot write uploaded file",
 			zap.String("operation", "upload_file"),
 			zap.String("stack", stackName),
-			zap.String("path", path),
+			zap.String("path", req.Path),
 			zap.String("full_path", fullPath),
 			zap.Error(err),
 		)
@@ -1173,7 +1175,7 @@ func (s *Service) WriteUploadedFile(stackName, path string, src io.Reader, size 
 	s.logger.Info("file uploaded successfully",
 		zap.String("operation", "upload_file"),
 		zap.String("stack", stackName),
-		zap.String("path", path),
+		zap.String("path", req.Path),
 		zap.String("full_path", fullPath),
 		zap.Int64("size", size),
 	)

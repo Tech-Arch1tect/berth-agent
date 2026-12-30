@@ -49,7 +49,7 @@ func TestReplacingAFileKeepsItsPermissions(t *testing.T) {
 			return s.WriteFile("web", WriteFileRequest{Path: "target", Content: "new", Mode: mode})
 		},
 		"upload": func(s *Service, mode *string) error {
-			return s.WriteUploadedFile("web", "target", strings.NewReader("new"), 3, mode, nil, nil)
+			return s.WriteUploadedFile("web", UploadRequest{Path: "target", Mode: mode}, strings.NewReader("new"), 3)
 		},
 	}
 	requested := "664"
@@ -100,13 +100,13 @@ func TestFailedReplacementKeepsTheOriginal(t *testing.T) {
 			return s.WriteFile("web", WriteFileRequest{Path: "target", Content: "new", OwnerID: &otherOwner})
 		}},
 		{"upload with an owner that cannot be set", true, func(s *Service) error {
-			return s.WriteUploadedFile("web", "target", strings.NewReader("new"), 3, nil, &otherOwner, nil)
+			return s.WriteUploadedFile("web", UploadRequest{Path: "target", OwnerID: &otherOwner}, strings.NewReader("new"), 3)
 		}},
 		{"upload with an invalid mode", false, func(s *Service) error {
-			return s.WriteUploadedFile("web", "target", strings.NewReader("new"), 3, &invalidMode, nil, nil)
+			return s.WriteUploadedFile("web", UploadRequest{Path: "target", Mode: &invalidMode}, strings.NewReader("new"), 3)
 		}},
 		{"interrupted upload", false, func(s *Service) error {
-			return s.WriteUploadedFile("web", "target", io.MultiReader(strings.NewReader("ne"), failingReader{}), 3, nil, nil, nil)
+			return s.WriteUploadedFile("web", UploadRequest{Path: "target"}, io.MultiReader(strings.NewReader("ne"), failingReader{}), 3)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -131,6 +131,9 @@ func TestCreateOnlyRefusesNamesInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"docker-compose.yml", "data", "dangling"} {
+		if err := service.WriteUploadedFile("web", UploadRequest{Path: path, CreateOnly: true}, strings.NewReader("new"), 3); !errors.Is(err, ErrAlreadyExists) {
+			t.Errorf("new upload %s: got %v", path, err)
+		}
 		if err := service.WriteFile("web", WriteFileRequest{Path: path, CreateOnly: true}); !errors.Is(err, ErrAlreadyExists) {
 			t.Errorf("new file %s: got %v", path, err)
 		}
@@ -161,6 +164,9 @@ func TestCreateOnlyStaysInsideTheStack(t *testing.T) {
 	f.symlink(t, f.other, "outside")
 	if err := f.service.WriteFile("web", WriteFileRequest{Path: "outside/new.txt", CreateOnly: true}); err == nil {
 		t.Error("file created in another stack")
+	}
+	if err := f.service.WriteUploadedFile("web", UploadRequest{Path: "outside/new.txt", CreateOnly: true}, strings.NewReader("new"), 3); err == nil {
+		t.Error("file uploaded to another stack")
 	}
 	if err := f.service.CreateDirectory("web", CreateDirectoryRequest{Path: "outside/new", CreateOnly: true}); err == nil {
 		t.Error("directory created in another stack")

@@ -98,7 +98,7 @@ func mutatingOperations() []containmentOperation {
 			return s.WriteFile("web", WriteFileRequest{Path: path, Content: "overwritten"})
 		}},
 		{"upload", func(s *Service, path string) error {
-			return s.WriteUploadedFile("web", path, strings.NewReader("overwritten"), 11, nil, nil, nil)
+			return s.WriteUploadedFile("web", UploadRequest{Path: path}, strings.NewReader("overwritten"), 11)
 		}},
 		{"mkdir", func(s *Service, path string) error {
 			return s.CreateDirectory("web", CreateDirectoryRequest{Path: path})
@@ -357,7 +357,7 @@ func TestSymlinksInsideTheStackKeepWorking(t *testing.T) {
 	if err := fixture.service.WriteFile("web", WriteFileRequest{Path: "file-link", Content: "updated"}); err != nil {
 		t.Fatalf("write through file symlink: %v", err)
 	}
-	if err := fixture.service.WriteUploadedFile("web", "absolute-link", strings.NewReader("uploaded"), 8, nil, nil, nil); err != nil {
+	if err := fixture.service.WriteUploadedFile("web", UploadRequest{Path: "absolute-link"}, strings.NewReader("uploaded"), 8); err != nil {
 		t.Fatalf("upload through absolute file symlink: %v", err)
 	}
 	if got, err := os.ReadFile(real); err != nil || string(got) != "uploaded" {
