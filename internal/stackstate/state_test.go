@@ -18,6 +18,10 @@ func exited(service string, code int) ContainerFacts {
 	return ContainerFacts{Service: service, State: "exited", ExitCode: new(code)}
 }
 
+func neverStarted(service string) ContainerFacts {
+	return ContainerFacts{Service: service, State: "created", ExitCode: new(127)}
+}
+
 func TestServiceStates(t *testing.T) {
 	web := ServiceSpec{Name: "web"}
 	migrate := ServiceSpec{Name: "migrate", OneShot: true}
@@ -32,6 +36,10 @@ func TestServiceStates(t *testing.T) {
 		{"long-running passing its health check", web, []ContainerFacts{runningWithHealth("web", "healthy")}, ServiceRunning},
 		{"long-running health check still starting", web, []ContainerFacts{runningWithHealth("web", "starting")}, ServiceStarting},
 		{"long-running created and waiting for a dependency", web, []ContainerFacts{{Service: "web", State: "created"}}, ServiceStarting},
+		{"long-running created with a clean exit code", web, []ContainerFacts{{Service: "web", State: "created", ExitCode: new(0)}}, ServiceStarting},
+		{"long-running that could not start", web, []ContainerFacts{neverStarted("web")}, ServiceFailed},
+		{"long-running that could not start beside a waiting replica", web, []ContainerFacts{neverStarted("web"), {Service: "web", State: "created"}}, ServiceFailed},
+		{"long-running with a replica that could not start", web, []ContainerFacts{running("web"), neverStarted("web")}, ServicePartial},
 		{"long-running failing its health check", web, []ContainerFacts{runningWithHealth("web", "unhealthy"), running("web")}, ServiceUnhealthy},
 		{"long-running with an exited replica", web, []ContainerFacts{running("web"), exited("web", 137)}, ServicePartial},
 		{"long-running that exited cleanly", web, []ContainerFacts{exited("web", 0)}, ServiceStopped},
@@ -40,6 +48,7 @@ func TestServiceStates(t *testing.T) {
 		{"one-shot that exited cleanly", migrate, []ContainerFacts{exited("migrate", 0)}, ServiceCompleted},
 		{"one-shot still running", migrate, []ContainerFacts{running("migrate")}, ServiceStarting},
 		{"one-shot created but not started", migrate, []ContainerFacts{{Service: "migrate", State: "created"}}, ServiceStarting},
+		{"one-shot that could not start", migrate, []ContainerFacts{neverStarted("migrate")}, ServiceFailed},
 		{"one-shot that exited with an error", migrate, []ContainerFacts{exited("migrate", 3)}, ServiceFailed},
 		{"one-shot whose exit code is unknown", migrate, []ContainerFacts{{Service: "migrate", State: "exited"}}, ServiceFailed},
 		{"one-shot restarting after a failure", migrate, []ContainerFacts{{Service: "migrate", State: "restarting"}}, ServiceFailed},
@@ -68,6 +77,7 @@ func TestStackStatus(t *testing.T) {
 		{"init job finished and app up", services, []ContainerFacts{exited("migrate", 0), running("web")}, StackHealthy},
 		{"init job still running while app waits", services, []ContainerFacts{running("migrate"), {Service: "web", State: "created"}}, StackStarting},
 		{"init job failed so app never started", services, []ContainerFacts{exited("migrate", 1), {Service: "web", State: "created"}}, StackUnhealthy},
+		{"app could not start", services, []ContainerFacts{exited("migrate", 0), neverStarted("web")}, StackUnhealthy},
 		{"app failing its health check", services, []ContainerFacts{exited("migrate", 0), runningWithHealth("web", "unhealthy")}, StackUnhealthy},
 		{"app lost a replica", services, []ContainerFacts{exited("migrate", 0), running("web"), exited("web", 1)}, StackUnhealthy},
 		{"stack stopped", services, []ContainerFacts{exited("migrate", 0), exited("web", 0)}, StackDown},
@@ -110,6 +120,13 @@ func TestReasonsNameTheServicesHoldingTheStackBack(t *testing.T) {
 	)
 	want := []string{"migrate exited with code 3", "worker has 1 of 2 containers running"}
 	if !slices.Equal(state.Reasons, want) {
+		t.Fatalf("reasons %q, want %q", state.Reasons, want)
+	}
+}
+
+func TestReasonSaysThatAContainerCouldNotStart(t *testing.T) {
+	state := Evaluate([]ServiceSpec{{Name: "web"}}, nil, []ContainerFacts{neverStarted("web")})
+	if want := []string{"web could not start (code 127)"}; !slices.Equal(state.Reasons, want) {
 		t.Fatalf("reasons %q, want %q", state.Reasons, want)
 	}
 }

@@ -37,6 +37,10 @@ type ContainerFacts struct {
 	ExitCode *int
 }
 
+func (c ContainerFacts) couldNotStart() bool {
+	return c.State == "created" && c.ExitCode != nil && *c.ExitCode != 0
+}
+
 type ServiceState struct {
 	Name     string
 	OneShot  bool
@@ -173,14 +177,17 @@ func serviceStateOf(oneShot bool, containers []ContainerFacts) string {
 	}
 
 	running, waiting, down := 0, 0, 0
-	unhealthy, healthStarting := false, false
+	unhealthy, healthStarting, couldNotStart := false, false, false
 	for _, container := range containers {
-		switch container.State {
-		case "running":
+		switch {
+		case container.State == "running":
 			running++
 			unhealthy = unhealthy || container.Health == "unhealthy"
 			healthStarting = healthStarting || container.Health == "starting"
-		case "created":
+		case container.couldNotStart():
+			couldNotStart = true
+			down++
+		case container.State == "created":
 			waiting++
 		default:
 			down++
@@ -190,6 +197,8 @@ func serviceStateOf(oneShot bool, containers []ContainerFacts) string {
 	switch {
 	case unhealthy:
 		return ServiceUnhealthy
+	case running == 0 && couldNotStart:
+		return ServiceFailed
 	case running == 0 && waiting == 0:
 		return ServiceStopped
 	case down > 0:
@@ -204,6 +213,9 @@ func serviceStateOf(oneShot bool, containers []ContainerFacts) string {
 func oneShotState(containers []ContainerFacts) string {
 	waiting, halted := false, false
 	for _, container := range containers {
+		if container.couldNotStart() {
+			return ServiceFailed
+		}
 		switch container.State {
 		case "exited", "dead":
 			if container.ExitCode == nil || *container.ExitCode != 0 {
@@ -248,6 +260,9 @@ func reasonFor(service, state string, containers []ContainerFacts) string {
 		return fmt.Sprintf("%s has no containers", service)
 	case ServiceFailed:
 		for _, container := range containers {
+			if container.couldNotStart() {
+				return fmt.Sprintf("%s could not start (code %d)", service, *container.ExitCode)
+			}
 			if container.ExitCode != nil && *container.ExitCode != 0 {
 				return fmt.Sprintf("%s exited with code %d", service, *container.ExitCode)
 			}

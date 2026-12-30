@@ -1787,12 +1787,14 @@ func (s *Service) evaluateStack(stackName string) stackstate.State {
 }
 
 func (s *Service) exitCodeOf(ctx context.Context, summary dockercontainer.Summary) *int {
-	if summary.State != "exited" && summary.State != "dead" {
+	switch summary.State {
+	case "created", "exited", "dead":
+	default:
 		return nil
 	}
 	details, err := s.dockerClient.ContainerInspect(ctx, summary.ID)
 	if err != nil {
-		s.logger.Debug("Failed to read the exit code of a stopped container", zap.String("container", summary.ID), zap.Error(err))
+		s.logger.Debug("Failed to read the exit code of a container", zap.String("container", summary.ID), zap.Error(err))
 		return nil
 	}
 	return &details.State.ExitCode
