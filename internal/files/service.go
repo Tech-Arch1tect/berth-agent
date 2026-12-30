@@ -2,9 +2,7 @@ package files
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -20,15 +18,13 @@ import (
 
 	"github.com/tech-arch1tect/berth-agent/config"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
+	"github.com/tech-arch1tect/berth-agent/internal/stackfile"
 	"github.com/tech-arch1tect/berth-agent/internal/validation"
 
 	"go.uber.org/zap"
 )
 
-var (
-	ErrStackRootPath = errors.New("the stack directory itself cannot be the target")
-	ErrAlreadyExists = errors.New("already exists")
-)
+var ErrStackRootPath = errors.New("the stack directory itself cannot be the target")
 
 type Service struct {
 	stackLocation string
@@ -150,165 +146,31 @@ func readDirectory(root *os.Root, rel string) ([]fs.DirEntry, error) {
 	return dir.ReadDir(-1)
 }
 
-func createTempFile(root *os.Root, rel string) (*os.File, string, error) {
-	dir, base := filepath.Split(rel)
-	if len(base) > 200 {
-		base = base[:200]
+func attributesForWrite(root *os.Root, rel string, mode *string, ownerID, groupID *uint32) (stackfile.Attributes, error) {
+	attributes, err := stackfile.AttributesFor(root, rel, 0o644)
+	if err != nil {
+		return attributes, err
 	}
-	for range 16 {
-		var suffix [8]byte
-		if _, err := rand.Read(suffix[:]); err != nil {
-			return nil, "", err
-		}
-		tempPath := dir + "." + base + "." + hex.EncodeToString(suffix[:]) + ".tmp"
-		file, err := root.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err == nil {
-			return file, tempPath, nil
-		}
-		if !errors.Is(err, fs.ErrExist) {
-			return nil, "", err
-		}
-	}
-	return nil, "", fmt.Errorf("cannot create a unique temporary file for %s", rel)
-}
-
-type fileAttributes struct {
-	mode os.FileMode
-	uid  int
-	gid  int
-}
-
-func attributesForWrite(root *os.Root, rel string, mode *string, ownerID, groupID *uint32) (fileAttributes, error) {
-	attributes := fileAttributes{mode: 0o644, uid: -1, gid: -1}
-
-	info, err := root.Lstat(rel)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return attributes, fmt.Errorf("cannot access file: %w", err)
-	}
-	if err == nil && info.Mode().IsRegular() {
-		attributes.mode = info.Mode().Perm()
-		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-			attributes.uid, attributes.gid = int(stat.Uid), int(stat.Gid)
-		}
-	}
-
 	if mode != nil {
-		attributes.mode, err = parseFileMode(*mode)
+		attributes.Mode, err = parseFileMode(*mode)
 		if err != nil {
 			return attributes, fmt.Errorf("invalid file mode: %w", err)
 		}
 	}
 	if ownerID != nil {
-		attributes.uid = int(*ownerID)
+		attributes.UID = int(*ownerID)
 	}
 	if groupID != nil {
-		attributes.gid = int(*groupID)
+		attributes.GID = int(*groupID)
 	}
 	return attributes, nil
 }
 
-func (a fileAttributes) apply(file *os.File) error {
-	info, err := file.Stat()
-	if err != nil {
-		return fmt.Errorf("cannot access file: %w", err)
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	ownerMatches := ok && (a.uid == -1 || a.uid == int(stat.Uid)) && (a.gid == -1 || a.gid == int(stat.Gid))
-	if !ownerMatches {
-		if err := file.Chown(a.uid, a.gid); err != nil {
-			return fmt.Errorf("cannot set file ownership: %w", err)
-		}
-	}
-	if err := file.Chmod(a.mode); err != nil {
-		return fmt.Errorf("cannot set file permissions: %w", err)
-	}
-	return nil
-}
-
-func writeContents(root *os.Root, rel string, src io.Reader, attributes fileAttributes, createOnly bool) (err error) {
-	var file *os.File
-	path := rel
-	if createOnly {
-		file, err = root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	} else {
-		file, path, err = createTempFile(root, rel)
-	}
-	if err != nil {
-		return refusedWhenInUse(rel, "cannot create file", err)
-	}
-	defer func() {
-		if err != nil {
-			_ = root.Remove(path)
-		}
-	}()
-
-	_, err = io.Copy(file, src)
-	if err == nil {
-		err = attributes.apply(file)
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return fmt.Errorf("cannot write file: %w", err)
-	}
-
-	if !createOnly {
-		if err := root.Rename(path, rel); err != nil {
-			return fmt.Errorf("cannot move file into place: %w", err)
-		}
-	}
-	return nil
-}
-
-func refusedWhenInUse(rel, action string, err error) error {
-	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%s %w", rel, ErrAlreadyExists)
-	}
-	return fmt.Errorf("%s: %w", action, err)
-}
-
-var errOutsideStack = errors.New("path resolves outside stack directory")
-
 func mapRootEscape(err error) error {
 	if err != nil && strings.Contains(err.Error(), "path escapes from parent") {
-		return errOutsideStack
+		return stackfile.ErrOutsideStack
 	}
 	return err
-}
-
-func resolveFileLink(root *os.Root, rel string) (string, error) {
-	for range 40 {
-		info, err := root.Lstat(rel)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return rel, nil
-			}
-			return "", fmt.Errorf("cannot resolve path: %w", err)
-		}
-		if info.Mode()&fs.ModeSymlink == 0 {
-			return rel, nil
-		}
-
-		target, err := root.Readlink(rel)
-		if err != nil {
-			return "", fmt.Errorf("cannot resolve path: %w", err)
-		}
-		if filepath.IsAbs(target) {
-			target, err = filepath.Rel(root.Name(), target)
-			if err != nil {
-				return "", errOutsideStack
-			}
-		} else {
-			target = filepath.Join(filepath.Dir(rel), target)
-		}
-
-		rel = filepath.Clean(target)
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return "", errOutsideStack
-		}
-	}
-	return "", errors.New("cannot resolve path: too many levels of symbolic links")
 }
 
 func (s *Service) ListDirectory(stackName, path string) (_ *DirectoryListing, err error) {
@@ -569,7 +431,7 @@ func (s *Service) WriteFile(stackName string, req WriteFileRequest) (err error) 
 	defer func() { _ = root.Close() }()
 
 	if !req.CreateOnly {
-		rel, err = resolveFileLink(root, rel)
+		rel, err = stackfile.ResolveLink(root, rel)
 		if err != nil {
 			return err
 		}
@@ -606,7 +468,7 @@ func (s *Service) WriteFile(stackName string, req WriteFileRequest) (err error) 
 
 	attributes, err := attributesForWrite(root, rel, req.Mode, req.OwnerID, req.GroupID)
 	if err == nil {
-		err = writeContents(root, rel, bytes.NewReader(content), attributes, req.CreateOnly)
+		err = stackfile.Write(root, rel, bytes.NewReader(content), attributes, req.CreateOnly)
 	}
 	if err != nil {
 		s.logger.Error("cannot write file",
@@ -626,7 +488,7 @@ func (s *Service) WriteFile(stackName string, req WriteFileRequest) (err error) 
 		zap.String("path", req.Path),
 		zap.String("full_path", fullPath),
 		zap.Int("size", len(content)),
-		zap.String("mode", attributes.mode.String()),
+		zap.String("mode", attributes.Mode.String()),
 	)
 
 	return nil
@@ -672,7 +534,7 @@ func (s *Service) CreateDirectory(stackName string, req CreateDirectoryRequest) 
 			zap.String("full_path", fullPath),
 			zap.Error(err),
 		)
-		return refusedWhenInUse(rel, "cannot create directory", err)
+		return stackfile.RefusedWhenInUse(rel, "cannot create directory", err)
 	}
 
 	if req.OwnerID != nil || req.GroupID != nil {
@@ -1128,7 +990,7 @@ func (s *Service) WriteUploadedFile(stackName string, req UploadRequest, src io.
 	defer func() { _ = root.Close() }()
 
 	if !req.CreateOnly {
-		rel, err = resolveFileLink(root, rel)
+		rel, err = stackfile.ResolveLink(root, rel)
 		if err != nil {
 			return err
 		}
@@ -1159,7 +1021,7 @@ func (s *Service) WriteUploadedFile(stackName string, req UploadRequest, src io.
 
 	attributes, err := attributesForWrite(root, rel, req.Mode, req.OwnerID, req.GroupID)
 	if err == nil {
-		err = writeContents(root, rel, src, attributes, req.CreateOnly)
+		err = stackfile.Write(root, rel, src, attributes, req.CreateOnly)
 	}
 	if err != nil {
 		s.logger.Error("cannot write uploaded file",

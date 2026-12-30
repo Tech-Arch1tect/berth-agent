@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tech-arch1tect/berth-agent/internal/stackfile"
 )
 
 type failingReader struct{}
@@ -131,13 +133,13 @@ func TestCreateOnlyRefusesNamesInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"docker-compose.yml", "data", "dangling"} {
-		if err := service.WriteUploadedFile("web", UploadRequest{Path: path, CreateOnly: true}, strings.NewReader("new"), 3); !errors.Is(err, ErrAlreadyExists) {
+		if err := service.WriteUploadedFile("web", UploadRequest{Path: path, CreateOnly: true}, strings.NewReader("new"), 3); !errors.Is(err, stackfile.ErrAlreadyExists) {
 			t.Errorf("new upload %s: got %v", path, err)
 		}
-		if err := service.WriteFile("web", WriteFileRequest{Path: path, CreateOnly: true}); !errors.Is(err, ErrAlreadyExists) {
+		if err := service.WriteFile("web", WriteFileRequest{Path: path, CreateOnly: true}); !errors.Is(err, stackfile.ErrAlreadyExists) {
 			t.Errorf("new file %s: got %v", path, err)
 		}
-		if err := service.CreateDirectory("web", CreateDirectoryRequest{Path: path, CreateOnly: true}); !errors.Is(err, ErrAlreadyExists) {
+		if err := service.CreateDirectory("web", CreateDirectoryRequest{Path: path, CreateOnly: true}); !errors.Is(err, stackfile.ErrAlreadyExists) {
 			t.Errorf("new directory %s: got %v", path, err)
 		}
 	}

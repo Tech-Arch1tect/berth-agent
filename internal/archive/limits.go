@@ -1,6 +1,9 @@
 package archive
 
-import "fmt"
+import (
+	"fmt"
+	"io"
+)
 
 const MaxExtractEntries = 100000
 
@@ -19,14 +22,16 @@ func (b *extractBudget) countEntry() error {
 	return nil
 }
 
-func (b *extractBudget) remainingBytes() int64 {
-	return max(b.maxBytes-b.bytes, 0)
+type budgetReader struct {
+	source io.Reader
+	budget *extractBudget
 }
 
-func (b *extractBudget) addBytes(n int64) error {
-	b.bytes += n
-	if b.bytes > b.maxBytes {
-		return fmt.Errorf("extraction stopped: archive exceeds the limit of %d bytes", b.maxBytes)
+func (r budgetReader) Read(p []byte) (int, error) {
+	n, err := r.source.Read(p[:min(int64(len(p)), r.budget.maxBytes-r.budget.bytes+1)])
+	r.budget.bytes += int64(n)
+	if r.budget.bytes > r.budget.maxBytes {
+		return n, fmt.Errorf("extraction stopped: archive exceeds the limit of %d bytes", r.budget.maxBytes)
 	}
-	return nil
+	return n, err
 }

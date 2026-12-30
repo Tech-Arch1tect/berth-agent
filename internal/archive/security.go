@@ -3,6 +3,7 @@ package archive
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,6 +23,27 @@ func rootError(relative string, err error) error {
 		return fmt.Errorf("%w: %s", ErrOutsideStack, relative)
 	}
 	return err
+}
+
+func writeOutput(root *os.Root, relative string, write func(io.Writer) error) error {
+	file, err := createOutput(root, relative)
+	if err != nil {
+		return err
+	}
+	err = write(file)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = root.Remove(relative)
+	}
+	return err
+}
+
+func closeAfter(err *error, closer io.Closer) {
+	if closeErr := closer.Close(); *err == nil {
+		*err = closeErr
+	}
 }
 
 func createOutput(root *os.Root, relative string) (*os.File, error) {

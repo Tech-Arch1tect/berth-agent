@@ -16,18 +16,23 @@ func NewZipHandler() *ZipHandler {
 }
 
 func (h *ZipHandler) Create(ctx context.Context, root *os.Root, opts CreateOptions, writer ProgressWriter) error {
-	zipFile, err := createOutput(root, opts.OutputPath)
+	fileCount := 0
+	err := writeOutput(root, opts.OutputPath, func(output io.Writer) error {
+		return writeZip(ctx, root, opts, writer, output, &fileCount)
+	})
 	if err != nil {
 		return fmt.Errorf("failed to create zip file: %w", err)
 	}
-	defer zipFile.Close()
 
-	zipWriter := zip.NewWriter(zipFile)
-	defer zipWriter.Close()
+	writer.WriteStdout(fmt.Sprintf("Archive created with %d files", fileCount))
+	return nil
+}
 
-	fileCount := 0
+func writeZip(ctx context.Context, root *os.Root, opts CreateOptions, writer ProgressWriter, output io.Writer, fileCount *int) (err error) {
+	zipWriter := zip.NewWriter(output)
+	defer closeAfter(&err, zipWriter)
 
-	err = walkIncluded(ctx, root, opts, writer, func(path string, info fs.FileInfo) error {
+	return walkIncluded(ctx, root, opts, writer, func(path string, info fs.FileInfo) error {
 		if info.IsDir() {
 			return nil
 		}
@@ -48,19 +53,13 @@ func (h *ZipHandler) Create(ctx context.Context, root *os.Root, opts CreateOptio
 			return err
 		}
 
-		fileCount++
-		if fileCount%100 == 0 {
-			writer.WriteStdout(fmt.Sprintf("Added %d files to archive...", fileCount))
+		*fileCount++
+		if *fileCount%100 == 0 {
+			writer.WriteStdout(fmt.Sprintf("Added %d files to archive...", *fileCount))
 		}
 
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	writer.WriteStdout(fmt.Sprintf("Archive created with %d files", fileCount))
-	return nil
 }
 
 func (h *ZipHandler) Extract(ctx context.Context, root *os.Root, opts ExtractOptions, writer ProgressWriter) error {
@@ -104,7 +103,7 @@ func (h *ZipHandler) Extract(ctx context.Context, root *os.Root, opts ExtractOpt
 			continue
 		}
 
-		extracted, err := extractEntry(root, opts.DestinationPath, file.Name, info.IsDir(), info.Mode().Perm(), func() (io.ReadCloser, error) { return file.Open() }, opts, writer)
+		extracted, err := extractEntry(root, file.Name, info.IsDir(), info.Mode().Perm(), func() (io.ReadCloser, error) { return file.Open() }, opts, writer)
 		if err != nil {
 			return err
 		}

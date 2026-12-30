@@ -19,27 +19,28 @@ func NewTarHandler() *TarHandler {
 }
 
 func (h *TarHandler) Create(ctx context.Context, root *os.Root, opts CreateOptions, writer ProgressWriter) error {
-	tarFile, err := createOutput(root, opts.OutputPath)
+	fileCount := 0
+	err := writeOutput(root, opts.OutputPath, func(output io.Writer) error {
+		return writeTar(ctx, root, opts, writer, output, &fileCount)
+	})
 	if err != nil {
 		return fmt.Errorf("failed to create tar file: %w", err)
 	}
-	defer tarFile.Close()
 
-	var tarWriter *tar.Writer
-	compress := opts.Compression == "gzip" || strings.HasSuffix(opts.Format, ".gz")
+	writer.WriteStdout(fmt.Sprintf("Archive created with %d files", fileCount))
+	return nil
+}
 
-	if compress {
-		gzWriter := gzip.NewWriter(tarFile)
-		defer gzWriter.Close()
-		tarWriter = tar.NewWriter(gzWriter)
-	} else {
-		tarWriter = tar.NewWriter(tarFile)
+func writeTar(ctx context.Context, root *os.Root, opts CreateOptions, writer ProgressWriter, output io.Writer, fileCount *int) (err error) {
+	if opts.Compression == "gzip" || strings.HasSuffix(opts.Format, ".gz") {
+		gzWriter := gzip.NewWriter(output)
+		defer closeAfter(&err, gzWriter)
+		output = gzWriter
 	}
-	defer tarWriter.Close()
+	tarWriter := tar.NewWriter(output)
+	defer closeAfter(&err, tarWriter)
 
-	fileCount := 0
-
-	err = walkIncluded(ctx, root, opts, writer, func(path string, info fs.FileInfo) error {
+	return walkIncluded(ctx, root, opts, writer, func(path string, info fs.FileInfo) error {
 		header, err := tar.FileInfoHeader(info, "")
 		if err != nil {
 			return err
@@ -56,20 +57,14 @@ func (h *TarHandler) Create(ctx context.Context, root *os.Root, opts CreateOptio
 				return err
 			}
 
-			fileCount++
-			if fileCount%100 == 0 {
-				writer.WriteStdout(fmt.Sprintf("Added %d files to archive...", fileCount))
+			*fileCount++
+			if *fileCount%100 == 0 {
+				writer.WriteStdout(fmt.Sprintf("Added %d files to archive...", *fileCount))
 			}
 		}
 
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	writer.WriteStdout(fmt.Sprintf("Archive created with %d files", fileCount))
-	return nil
 }
 
 func (h *TarHandler) Extract(ctx context.Context, root *os.Root, opts ExtractOptions, writer ProgressWriter) error {
@@ -130,7 +125,7 @@ func (h *TarHandler) Extract(ctx context.Context, root *os.Root, opts ExtractOpt
 
 		info := header.FileInfo()
 		open := func() (io.ReadCloser, error) { return io.NopCloser(tarReader), nil }
-		extracted, err := extractEntry(root, opts.DestinationPath, header.Name, info.IsDir(), info.Mode().Perm(), open, opts, writer)
+		extracted, err := extractEntry(root, header.Name, info.IsDir(), info.Mode().Perm(), open, opts, writer)
 		if err != nil {
 			return err
 		}
