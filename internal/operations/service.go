@@ -724,8 +724,7 @@ func (s *Service) buildCommand(ctx context.Context, stackName string, req Operat
 
 func (s *Service) handleCreateArchive(ctx context.Context, operation *Operation, stackPath string, writer archive.ProgressWriter) error {
 	opts := archive.CreateOptions{
-		Format:      "zip",
-		Compression: "gzip",
+		Format: "zip",
 	}
 
 	options := operation.Request.Options

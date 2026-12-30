@@ -2,6 +2,7 @@ package archive
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"fmt"
@@ -78,16 +79,22 @@ func (h *TarHandler) Extract(ctx context.Context, root *os.Root, opts ExtractOpt
 	}
 	defer file.Close()
 
+	content := bufio.NewReader(file)
+	magic, err := content.Peek(2)
+	if err != nil {
+		return fmt.Errorf("failed to read tar file: %w", err)
+	}
+
 	var tarReader *tar.Reader
-	if strings.HasSuffix(strings.ToLower(opts.ArchivePath), ".tar.gz") {
-		gzReader, err := gzip.NewReader(file)
+	if magic[0] == 0x1f && magic[1] == 0x8b {
+		gzReader, err := gzip.NewReader(content)
 		if err != nil {
 			return fmt.Errorf("failed to create gzip reader: %w", err)
 		}
 		defer gzReader.Close()
 		tarReader = tar.NewReader(gzReader)
 	} else {
-		tarReader = tar.NewReader(file)
+		tarReader = tar.NewReader(content)
 	}
 
 	if opts.CreateDirs {
