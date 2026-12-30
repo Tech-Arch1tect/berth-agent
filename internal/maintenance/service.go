@@ -14,6 +14,7 @@ import (
 	"github.com/docker/docker/api/types/build"
 	dockercontainer "github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/api/types/volume"
 	"go.uber.org/zap"
@@ -22,6 +23,8 @@ import (
 const (
 	localVolumeDriver    = "local"
 	anonymousVolumeLabel = "com.docker.volume.anonymous"
+
+	unknownSize int64 = -1
 )
 
 type Service struct {
@@ -60,6 +63,11 @@ func (s *Service) GetSystemInfo(ctx context.Context) (*MaintenanceInfo, error) {
 		return nil, fmt.Errorf("failed to list networks: %w", err)
 	}
 
+	volumes, err := s.dockerClient.ListVolumes(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	diskUsage := <-diskUsageCh
 	if diskUsage.err != nil {
 		return nil, fmt.Errorf("failed to get disk usage: %w", diskUsage.err)
@@ -71,7 +79,7 @@ func (s *Service) GetSystemInfo(ctx context.Context) (*MaintenanceInfo, error) {
 		SystemInfo:        *systemInfo,
 		ImageSummary:      imageSummaryFrom(diskUsage.usage.Images, diskUsage.usage.LayersSize),
 		ContainerSummary:  containerSummaryFrom(diskUsage.usage.Containers),
-		VolumeSummary:     volumeSummaryFrom(diskUsage.usage.Volumes),
+		VolumeSummary:     volumeSummaryFrom(volumes.Volumes, diskUsage.usage.Volumes, diskUsage.usage.Containers),
 		NetworkSummary:    networkSummary,
 		BuildCacheSummary: buildCacheSummaryFrom(diskUsage.usage.BuildCache),
 
@@ -204,6 +212,29 @@ func containerIsPrunable(state dockercontainer.ContainerState) bool {
 	return true
 }
 
+func volumesOf(c *dockercontainer.Summary) []string {
+	names := make([]string, 0, len(c.Mounts))
+	for _, m := range c.Mounts {
+		if m.Type == mount.TypeVolume {
+			names = append(names, m.Name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func networksOf(c *dockercontainer.Summary) []string {
+	if c.NetworkSettings == nil {
+		return []string{}
+	}
+	names := make([]string, 0, len(c.NetworkSettings.Networks))
+	for name := range c.NetworkSettings.Networks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 func containerSummaryFrom(containers []*dockercontainer.Summary) ContainerSummary {
 	summary := ContainerSummary{
 		Containers: make([]ContainerInfo, 0, len(containers)),
@@ -229,15 +260,18 @@ func containerSummaryFrom(containers []*dockercontainer.Summary) ContainerSummar
 		}
 
 		summary.Containers = append(summary.Containers, ContainerInfo{
-			ID:      bareID(c.ID),
-			Name:    name,
-			Image:   c.Image,
-			State:   c.State,
-			Status:  c.Status,
-			Created: time.Unix(c.Created, 0),
-			Size:    c.SizeRw,
-			Labels:  c.Labels,
-			Removal: removal,
+			ID:       bareID(c.ID),
+			Name:     name,
+			Image:    c.Image,
+			ImageID:  bareID(c.ImageID),
+			Volumes:  volumesOf(c),
+			Networks: networksOf(c),
+			State:    c.State,
+			Status:   c.Status,
+			Created:  time.Unix(c.Created, 0),
+			Size:     c.SizeRw,
+			Labels:   c.Labels,
+			Removal:  removal,
 		})
 
 		summary.Total.Count++
@@ -256,12 +290,8 @@ func volumeIsAnonymous(vol *volume.Volume) bool {
 	return anonymous
 }
 
-func volumeIsUnused(vol *volume.Volume) bool {
-	return vol.UsageData != nil && vol.UsageData.RefCount == 0
-}
-
-func volumeRemoval(vol *volume.Volume) Removal {
-	if vol.Driver != localVolumeDriver || len(vol.Options) > 0 || !volumeIsUnused(vol) {
+func volumeRemoval(vol *volume.Volume, unused bool) Removal {
+	if vol.Driver != localVolumeDriver || len(vol.Options) > 0 || !unused {
 		return RemovalNever
 	}
 	if volumeIsAnonymous(vol) {
@@ -270,14 +300,25 @@ func volumeRemoval(vol *volume.Volume) Removal {
 	return RemovalWithAll
 }
 
-func volumeSize(vol *volume.Volume) int64 {
-	if vol.UsageData == nil || vol.UsageData.Size < 0 {
-		return 0
+func volumeSummaryFrom(
+	volumes, measured []*volume.Volume,
+	containers []*dockercontainer.Summary,
+) VolumeSummary {
+	usage := make(map[string]*volume.UsageData, len(measured))
+	for _, vol := range measured {
+		if vol != nil {
+			usage[vol.Name] = vol.UsageData
+		}
 	}
-	return vol.UsageData.Size
-}
+	mounted := make(map[string]bool)
+	for _, c := range containers {
+		if c != nil {
+			for _, name := range volumesOf(c) {
+				mounted[name] = true
+			}
+		}
+	}
 
-func volumeSummaryFrom(volumes []*volume.Volume) VolumeSummary {
 	summary := VolumeSummary{
 		Volumes: make([]VolumeInfo, 0, len(volumes)),
 	}
@@ -287,8 +328,12 @@ func volumeSummaryFrom(volumes []*volume.Volume) VolumeSummary {
 			continue
 		}
 
-		size := volumeSize(vol)
-		unused := volumeIsUnused(vol)
+		size := unknownSize
+		unused := !mounted[vol.Name]
+		if data := usage[vol.Name]; data != nil {
+			size = max(data.Size, unknownSize)
+			unused = data.RefCount == 0
+		}
 		created, _ := time.Parse(time.RFC3339, vol.CreatedAt)
 
 		summary.Volumes = append(summary.Volumes, VolumeInfo{
@@ -300,15 +345,15 @@ func volumeSummaryFrom(volumes []*volume.Volume) VolumeSummary {
 			Labels:     vol.Labels,
 			Anonymous:  volumeIsAnonymous(vol),
 			Unused:     unused,
-			Removal:    volumeRemoval(vol),
+			Removal:    volumeRemoval(vol, unused),
 		})
 
 		summary.Total.Count++
-		summary.Total.Size += size
+		summary.Total.Size += max(size, 0)
 
 		if unused {
 			summary.Unused.Count++
-			summary.Unused.Size += size
+			summary.Unused.Size += max(size, 0)
 		}
 	}
 
@@ -326,11 +371,10 @@ func networkIsPredefined(name string) bool {
 func networkSummaryFrom(networks []network.Summary, containers []*dockercontainer.Summary) NetworkSummary {
 	attached := make(map[string]bool)
 	for _, c := range containers {
-		if c == nil || c.NetworkSettings == nil {
-			continue
-		}
-		for name := range c.NetworkSettings.Networks {
-			attached[name] = true
+		if c != nil {
+			for _, name := range networksOf(c) {
+				attached[name] = true
+			}
 		}
 	}
 
