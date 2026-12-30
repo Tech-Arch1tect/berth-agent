@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1712,8 +1713,13 @@ func (s *Service) mergeEnvironmentInformation(composeEnv, runtimeEnv map[string]
 		}
 
 		for _, envVar := range envVarMap {
-			if !unmask && envVar.IsSensitive && envVar.Value != "" {
-				envVar.Value = "***"
+			masked := maskCredentials(envVar.Value)
+			if envVar.IsSensitive && envVar.Value != "" {
+				masked = maskedValue
+			}
+			envVar.IsSensitive = envVar.IsSensitive || masked != envVar.Value
+			if !unmask {
+				envVar.Value = masked
 			}
 			mergedEnvVars = append(mergedEnvVars, envVar)
 		}
@@ -1745,6 +1751,24 @@ var sensitiveKeywords = []string{
 	"PASSWORD", "PASS", "SECRET", "TOKEN", "KEY", "API_KEY",
 	"AUTH", "CREDENTIAL", "PRIVATE", "CERT", "SSL", "TLS",
 	"JWT", "OAUTH", "BEARER", "SESSION", "COOKIE",
+}
+
+const maskedValue = "***"
+
+var (
+	userAndPassword = regexp.MustCompile(`(?s)(://[^:@/\s]*):.*@`)
+	bareCredentials = regexp.MustCompile(`(?s)^([^:@/\s]+):(?:[^/]|/[^/]).*@`)
+	userOnly        = regexp.MustCompile(`://[^:@/\s]+@`)
+	namedCredential = regexp.MustCompile(
+		`(?i)((?:password|passwd|pwd|passphrase|secret|token|credential|access_?key|api_?key)["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^;&\s]+)`,
+	)
+)
+
+func maskCredentials(value string) string {
+	value = userAndPassword.ReplaceAllString(value, "${1}:"+maskedValue+"@")
+	value = bareCredentials.ReplaceAllString(value, "${1}:"+maskedValue+"@")
+	value = userOnly.ReplaceAllString(value, "://"+maskedValue+"@")
+	return namedCredential.ReplaceAllString(value, "${1}"+maskedValue)
 }
 
 func (s *Service) isSensitiveVariable(key string) bool {
