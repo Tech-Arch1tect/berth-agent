@@ -1432,11 +1432,13 @@ func (s *Service) mergeVolumeInformation(composeVolumes map[string]Volume, docke
 	volumeMap := make(map[string]Volume)
 
 	maps.Copy(volumeMap, composeVolumes)
+	keyByDockerName := make(map[string]string, len(dockerVolumes))
 
 	for _, owned := range dockerVolumes {
 		var vol Volume
 		volumeKey := owned.key
 		dockerVol := owned.volume
+		keyByDockerName[dockerVol.Name] = volumeKey
 
 		if existing, exists := volumeMap[volumeKey]; exists {
 			vol = existing
@@ -1470,6 +1472,9 @@ func (s *Service) mergeVolumeInformation(composeVolumes map[string]Volume, docke
 	}
 
 	for volumeKey, usage := range containerInfo {
+		if key, ok := keyByDockerName[volumeKey]; ok {
+			volumeKey = key
+		}
 		if vol, exists := volumeMap[volumeKey]; exists {
 			vol.UsedBy = usage
 
