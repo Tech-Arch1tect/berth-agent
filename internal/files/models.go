@@ -37,13 +37,16 @@ type WriteFileRequest struct {
 	Mode     *string `json:"mode,omitempty"`
 	OwnerID  *uint32 `json:"owner_id,omitempty"`
 	GroupID  *uint32 `json:"group_id,omitempty"`
+
+	CreateOnly bool `json:"create_only,omitempty"`
 }
 
 type CreateDirectoryRequest struct {
-	Path    string  `json:"path" validate:"required"`
-	Mode    *string `json:"mode,omitempty"`
-	OwnerID *uint32 `json:"owner_id,omitempty"`
-	GroupID *uint32 `json:"group_id,omitempty"`
+	Path       string  `json:"path" validate:"required"`
+	Mode       *string `json:"mode,omitempty"`
+	OwnerID    *uint32 `json:"owner_id,omitempty"`
+	GroupID    *uint32 `json:"group_id,omitempty"`
+	CreateOnly bool    `json:"create_only,omitempty"`
 }
 
 type DeleteRequest struct {
