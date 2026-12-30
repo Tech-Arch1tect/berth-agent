@@ -1,13 +1,13 @@
 package logs
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/tech-arch1tect/berth-agent/internal/docker"
 	"github.com/tech-arch1tect/berth-agent/internal/logging"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -81,7 +81,7 @@ func (s *Service) GetStackLogs(ctx context.Context, req LogRequest) ([]LogEntry,
 		return nil, fmt.Errorf("failed to get stack logs: %w", err)
 	}
 
-	entries := s.parseLogOutput(string(output), req.Timestamps)
+	entries := parseLogs(string(output), "", req.Timestamps)
 
 	s.logger.Info("Stack log retrieval completed",
 		zap.String("stack", req.StackName),
@@ -139,7 +139,7 @@ func (s *Service) GetContainerLogs(ctx context.Context, req LogRequest) ([]LogEn
 		return nil, fmt.Errorf("failed to get container logs: %w", err)
 	}
 
-	entries := s.parseContainerLogOutput(string(output), req.ContainerName, req.Timestamps)
+	entries := parseLogs(string(output), req.ContainerName, req.Timestamps)
 
 	s.logger.Info("Container log retrieval completed",
 		zap.String("container", req.ContainerName),
@@ -149,96 +149,43 @@ func (s *Service) GetContainerLogs(ctx context.Context, req LogRequest) ([]LogEn
 	return entries, nil
 }
 
-func (s *Service) parseLogOutput(output string, includeTimestamps bool) []LogEntry {
+func parseLogs(output, containerName string, timestamps bool) []LogEntry {
 	var entries []LogEntry
-	scanner := bufio.NewScanner(strings.NewReader(output))
-
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range strings.Lines(output) {
+		line = strings.TrimRight(line, "\r\n")
 		if line == "" {
 			continue
 		}
 
-		entry := LogEntry{}
-
-		if includeTimestamps {
-			parts := strings.SplitN(line, " ", 2)
-			if len(parts) >= 2 {
-				if timestamp, err := time.Parse(time.RFC3339Nano, parts[0]); err == nil {
-					entry.Timestamp = timestamp
-					line = parts[1]
-				}
+		entry := LogEntry{Source: containerName, Message: line, Timestamp: time.Now()}
+		if containerName == "" {
+			if source, message, found := strings.Cut(line, "| "); found {
+				entry.Source, entry.Message = strings.TrimSpace(source), message
 			}
 		}
-
-		if entry.Timestamp.IsZero() {
-			entry.Timestamp = time.Now()
+		if timestamps {
+			stamp, message, _ := strings.Cut(entry.Message, " ")
+			if timestamp, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
+				entry.Timestamp, entry.Message = timestamp, message
+			}
 		}
-
-		sourceParts := strings.SplitN(line, "|", 2)
-		if len(sourceParts) == 2 {
-			entry.Source = strings.TrimSpace(sourceParts[0])
-			entry.Message = strings.TrimSpace(sourceParts[1])
-		} else {
-			entry.Message = line
-		}
-
-		if strings.Contains(entry.Message, "ERROR") || strings.Contains(entry.Message, "error") {
-			entry.Level = "error"
-		} else if strings.Contains(entry.Message, "WARN") || strings.Contains(entry.Message, "warn") {
-			entry.Level = "warn"
-		} else if strings.Contains(entry.Message, "INFO") || strings.Contains(entry.Message, "info") {
-			entry.Level = "info"
-		}
-
+		entry.Level = levelOf(entry.Message)
 		entries = append(entries, entry)
 	}
 
+	if timestamps {
+		slices.SortStableFunc(entries, func(a, b LogEntry) int { return a.Timestamp.Compare(b.Timestamp) })
+	}
 	return entries
 }
 
-func (s *Service) parseContainerLogOutput(output string, containerName string, includeTimestamps bool) []LogEntry {
-	var entries []LogEntry
-	scanner := bufio.NewScanner(strings.NewReader(output))
-
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			continue
+func levelOf(message string) string {
+	for _, level := range []string{"error", "warn", "info"} {
+		if strings.Contains(message, strings.ToUpper(level)) || strings.Contains(message, level) {
+			return level
 		}
-
-		entry := LogEntry{
-			Source: containerName,
-		}
-
-		if includeTimestamps {
-			parts := strings.SplitN(line, " ", 2)
-			if len(parts) >= 2 {
-				if timestamp, err := time.Parse(time.RFC3339Nano, parts[0]); err == nil {
-					entry.Timestamp = timestamp
-					line = parts[1]
-				}
-			}
-		}
-
-		if entry.Timestamp.IsZero() {
-			entry.Timestamp = time.Now()
-		}
-
-		entry.Message = line
-
-		if strings.Contains(entry.Message, "ERROR") || strings.Contains(entry.Message, "error") {
-			entry.Level = "error"
-		} else if strings.Contains(entry.Message, "WARN") || strings.Contains(entry.Message, "warn") {
-			entry.Level = "warn"
-		} else if strings.Contains(entry.Message, "INFO") || strings.Contains(entry.Message, "info") {
-			entry.Level = "info"
-		}
-
-		entries = append(entries, entry)
 	}
-
-	return entries
+	return ""
 }
 
 func (s *Service) containerIDInStack(ctx context.Context, stackName, containerName string) (string, error) {
