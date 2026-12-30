@@ -5,8 +5,41 @@ import (
 	"slices"
 	"testing"
 
+	dockercontainer "github.com/docker/docker/api/types/container"
 	"github.com/tech-arch1tect/berth-agent/internal/stackstate"
 )
+
+func TestComposeModelKeepsTheLabelsOfEachService(t *testing.T) {
+	model, err := parseComposeModel([]byte(`{"name":"app","services":{
+		"web":{"labels":{"traefik.enable":"true"}},
+		"db":{}
+	}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := model.Labels["web"]["traefik.enable"]; got != "true" {
+		t.Errorf("web label = %q, want true", got)
+	}
+	if got := model.Labels["db"]; len(got) != 0 {
+		t.Errorf("db labels = %v, want none", got)
+	}
+}
+
+func TestPortsKeepTheAddressTheyAreBoundTo(t *testing.T) {
+	got := portsFrom([]dockercontainer.Port{
+		{PrivatePort: 443, Type: "tcp"},
+		{IP: "::", PrivatePort: 80, PublicPort: 8080, Type: "tcp"},
+		{IP: "127.0.0.1", PrivatePort: 80, PublicPort: 8080, Type: "tcp"},
+	})
+	want := []Port{
+		{Private: 80, Public: 8080, HostIP: "127.0.0.1", Type: "tcp"},
+		{Private: 80, Public: 8080, HostIP: "::", Type: "tcp"},
+		{Private: 443, Type: "tcp"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ports = %+v, want %+v", got, want)
+	}
+}
 
 func TestComposeModelMarksOneShotAndOptionalServices(t *testing.T) {
 	output := []byte(`{"name":"app","services":{

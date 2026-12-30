@@ -25,6 +25,7 @@ const oneShotLabel = "berth.health.one-shot"
 type ComposeModel struct {
 	ProjectName string
 	Services    []stackstate.ServiceSpec
+	Labels      map[string]map[string]string
 }
 
 type ComposeModelCache struct {
@@ -220,8 +221,13 @@ func parseComposeModel(output []byte) (ComposeModel, error) {
 		}
 	}
 
-	model := ComposeModel{ProjectName: parsed.Name, Services: []stackstate.ServiceSpec{}}
+	model := ComposeModel{
+		ProjectName: parsed.Name,
+		Services:    []stackstate.ServiceSpec{},
+		Labels:      map[string]map[string]string{},
+	}
 	for service, definition := range parsed.Services {
+		model.Labels[service] = definition.Labels
 		model.Services = append(model.Services, stackstate.ServiceSpec{
 			Name:     service,
 			OneShot:  awaitedToComplete[service] || definition.Labels[oneShotLabel] == "true",

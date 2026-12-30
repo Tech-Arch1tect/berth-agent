@@ -1,6 +1,7 @@
 package stack
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,13 +59,14 @@ type StackDetails struct {
 }
 
 type ComposeService struct {
-	Name       string      `json:"name"`
-	Image      string      `json:"image,omitempty"`
-	Ports      []string    `json:"ports,omitempty"`
-	State      string      `json:"state"`
-	OneShot    bool        `json:"one_shot"`
-	Optional   bool        `json:"optional"`
-	Containers []Container `json:"containers"`
+	Name       string            `json:"name"`
+	Image      string            `json:"image,omitempty"`
+	Ports      []string          `json:"ports,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+	State      string            `json:"state"`
+	OneShot    bool              `json:"one_shot"`
+	Optional   bool              `json:"optional"`
+	Containers []Container       `json:"containers"`
 }
 
 type Container struct {
@@ -75,6 +78,7 @@ type Container struct {
 	Started        string             `json:"started,omitempty"`
 	Finished       string             `json:"finished,omitempty"`
 	ExitCode       *int               `json:"exit_code,omitempty"`
+	RestartCount   int                `json:"restart_count,omitempty"`
 	RestartPolicy  *RestartPolicy     `json:"restart_policy,omitempty"`
 	ResourceLimits *ResourceLimits    `json:"resource_limits,omitempty"`
 	Health         *HealthStatus      `json:"health,omitempty"`
@@ -158,7 +162,29 @@ type HealthLog struct {
 type Port struct {
 	Private int    `json:"private"`
 	Public  int    `json:"public,omitempty"`
+	HostIP  string `json:"host_ip,omitempty"`
 	Type    string `json:"type"`
+}
+
+func portsFrom(published []dockercontainer.Port) []Port {
+	ports := make([]Port, 0, len(published))
+	for _, port := range published {
+		ports = append(ports, Port{
+			Private: int(port.PrivatePort),
+			Public:  int(port.PublicPort),
+			HostIP:  port.IP,
+			Type:    port.Type,
+		})
+	}
+	slices.SortFunc(ports, func(a, b Port) int {
+		return cmp.Or(
+			cmp.Compare(a.Private, b.Private),
+			cmp.Compare(a.Type, b.Type),
+			cmp.Compare(a.Public, b.Public),
+			cmp.Compare(a.HostIP, b.HostIP),
+		)
+	})
+	return ports
 }
 
 type NetworkIPAMConfig struct {
@@ -551,6 +577,7 @@ func (s *Service) GetStackDetails(name string) (*StackDetails, error) {
 		services[i].State = serviceState.State
 		services[i].OneShot = serviceState.OneShot
 		services[i].Optional = serviceState.Optional
+		services[i].Labels = model.Labels[services[i].Name]
 		if containerList, exists := containers[services[i].Name]; exists {
 			services[i].Containers = containerList
 			if services[i].Image == "" {
@@ -567,15 +594,6 @@ func (s *Service) GetStackDetails(name string) (*StackDetails, error) {
 		sort.Slice(services[i].Containers, func(a, b int) bool {
 			return services[i].Containers[a].Name < services[i].Containers[b].Name
 		})
-
-		for j := range services[i].Containers {
-			sort.Slice(services[i].Containers[j].Ports, func(a, b int) bool {
-				if services[i].Containers[j].Ports[a].Private != services[i].Containers[j].Ports[b].Private {
-					return services[i].Containers[j].Ports[a].Private < services[i].Containers[j].Ports[b].Private
-				}
-				return services[i].Containers[j].Ports[a].Type < services[i].Containers[j].Ports[b].Type
-			})
-		}
 	}
 
 	sort.Slice(services, func(i, j int) bool {
@@ -804,22 +822,6 @@ func (s *Service) getContainerInfoViaAPI(stackName string) (map[string][]Contain
 			continue
 		}
 
-		var ports []Port
-		for _, port := range apiContainer.Ports {
-			ports = append(ports, Port{
-				Private: int(port.PrivatePort),
-				Public:  int(port.PublicPort),
-				Type:    port.Type,
-			})
-		}
-
-		sort.Slice(ports, func(i, j int) bool {
-			if ports[i].Private != ports[j].Private {
-				return ports[i].Private < ports[j].Private
-			}
-			return ports[i].Type < ports[j].Type
-		})
-
 		var containerName string
 		if len(apiContainer.Names) > 0 {
 			containerName = strings.TrimPrefix(apiContainer.Names[0], "/")
@@ -829,7 +831,7 @@ func (s *Service) getContainerInfoViaAPI(stackName string) (map[string][]Contain
 			Name:  containerName,
 			Image: apiContainer.Image,
 			State: apiContainer.State,
-			Ports: ports,
+			Ports: portsFrom(apiContainer.Ports),
 		}
 
 		inspectCtx, inspectCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -854,6 +856,7 @@ func (s *Service) getContainerInfoViaAPI(stackName string) (map[string][]Contain
 			}
 			exitCode := containerDetails.State.ExitCode
 			container.ExitCode = &exitCode
+			container.RestartCount = containerDetails.RestartCount
 
 			if containerDetails.HostConfig.RestartPolicy.Name != "" {
 				container.RestartPolicy = &RestartPolicy{
