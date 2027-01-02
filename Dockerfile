@@ -1,8 +1,12 @@
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM alpine:3 AS builder
+
+COPY --from=golang:1.27-alpine /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:${PATH}"
 
 WORKDIR /app
 
 COPY go.mod go.sum ./
+RUN go env -w GOTOOLCHAIN="go$(awk '$1 == "go" { print $2 }' go.mod)"
 RUN go mod download
 
 COPY . .
